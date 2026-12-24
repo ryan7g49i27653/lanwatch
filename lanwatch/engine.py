@@ -245,6 +245,8 @@ class Engine:
         interim = f.get("logid", "")[-2:] in ("15", "20") and f.get("action") != "deny"
         sent, rcvd = to_int(f.get("sentbyte")), to_int(f.get("rcvdbyte"))
         n = [0, 0, 0, 0] if interim else [int(not denied), int(denied), sent, rcvd]
+        if denied and dkind == "group":
+            n = [0, 0, 0, 0]            # constant broadcast chatter would bury real denials
 
         if skind == "public":
             d = self.internet()

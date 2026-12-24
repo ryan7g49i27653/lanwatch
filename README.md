@@ -62,6 +62,7 @@ A new device's ordinary connections in its first 24 hours don't alert separately
 - Traffic between two devices on the same VLAN never crosses the FortiGate, so it isn't here.
 - Policies must log all sessions, and implicit deny logging must be on, or those sessions are invisible.
 - Without `srcmac` in the logs, a device is tracked by IP and can split when its address changes.
+- Blocked broadcast and multicast traffic is ignored: it is constant, and counting it would hide real denials.
 - A log line longer than 64 KB is split and skipped.
 
 ## Publishing the dashboard

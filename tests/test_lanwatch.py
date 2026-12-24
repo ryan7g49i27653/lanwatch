@@ -55,7 +55,7 @@ def raw_totals(root):
         with (gzip.open if n.endswith(".gz") else open)(f"{root}/logs/{n}", "rt") as fh:
             for ln in fh:
                 f = parse_line(ln)
-                if f["logid"].endswith("20"):
+                if f["logid"].endswith("20") or (f["action"] == "deny" and ip_kind(f["dstip"]) == "group"):
                     continue
                 d += f["action"] == "deny"
                 s += f["action"] != "deny"
@@ -551,3 +551,18 @@ def test_page_never_builds_html_from_strings():
         text = open(f"{static}/{name}").read()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", " style=", " onclick="):
             assert bad not in text, (name, bad)
+
+
+def test_blocked_broadcasts_do_not_hide_a_deny_spike(tmp_path):
+    net = Net(tmp_path)
+    hour = T0 // 3600 * 3600
+    net.eng.dev[LAPTOP[0]]["first_seen"] -= 30 * 86400              # spikes need a week of history
+    for h in [b * -24 + o for b in range(14, 0, -1) for o in (-1, 0, 1)] + [-1, 0]:     # constant chatter, all day
+        for i in range(150):
+            net.hit(hour + h * 3600 + i, ("239.255.255.250", "255.255.255.255", "10.10.10.255")[i % 3], 1900, "deny", proto=17)
+    for i in range(100):
+        net.hit(hour + 200 + i, NAS, 8080, "deny")
+    net.hit(hour + 2 * 3600, NAS, 445)
+    net.eng.write_pending()
+    assert net.db.execute("SELECT sum(denies) FROM hourly").fetchone()[0] == 100
+    assert len(net.db.execute("SELECT 1 FROM events WHERE kind='deny_spike'").fetchall()) == 1
