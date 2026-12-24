@@ -41,19 +41,19 @@ class Engine:
                 if not old or old[1] < d["last_seen"]:
                     self.ip_owner[d["ip"]] = (d["id"], d["last_seen"])
         self.flow = {}
-        for r in db.execute("SELECT id,device_id,scope,dst,proto,port,app,last_seen FROM flows"):
-            self.flow[(r[1], r[2], r[3], r[4], r[5], r[6])] = [r[0], r[7]]
+        for r in db.execute("SELECT id,device_id,scope,dst,proto,port,app,last_seen,allowed FROM flows"):
+            self.flow[(r[1], r[2], r[3], r[4], r[5], r[6])] = [r[0], r[7], r[8]]
         self.eval_hour = int(get_meta(db, "eval_hour", 0))
         self.reset_pending()
-        self.win_start, self.win = 0, defaultdict(set)
-        self.scanning = {}          # device_id -> quiet-until ts
+        self.win, self.win_pruned = defaultdict(dict), 0    # key -> {host or port: last ts}
+        self.scanning = defaultdict(dict)   # device_id -> {sweep key: quiet-until ts}
         self.reload_mutes()
 
     # -- batching ---------------------------------------------------------
     def reset_pending(self):
         self.h = defaultdict(lambda: [0, 0, 0, 0])
         self.fd = defaultdict(lambda: [0, 0, 0, 0])
-        self.fdirty, self.ddirty = {}, set()
+        self.fdirty, self.ddirty, self.fallowed = {}, set(), set()
 
     def reload_mutes(self):
         self.mutes = {(r[0], r[1]) for r in self.db.execute("SELECT kind,device_id FROM mutes")}
@@ -79,6 +79,7 @@ class Engine:
             "UPDATE flows SET last_seen=max(last_seen,?), sessions=sessions+?, denies=denies+?, "
             "days=(SELECT count(*) FROM flow_daily WHERE flow_id=flows.id) WHERE id=?",
             [(ts, s, d, fid) for fid, (ts, s, d) in self.fdirty.items()])
+        self.db.executemany("UPDATE flows SET allowed=1 WHERE id=?", [(i,) for i in self.fallowed])
         self.db.executemany(
             "UPDATE devices SET ip=?, name=?, os=?, vendor=?, intf=?, last_seen=? WHERE id=?",
             [(d["ip"], d["name"], d["os"], d["vendor"], d["intf"], d["last_seen"], d["id"])
@@ -227,14 +228,22 @@ class Engine:
             p = min(port, HIGH_PORT_INTERNAL)
             tgt = dst
             fid, new = self.touch(d, "internal", tgt, proto, p, "", f, ts, n)
-            if not new or dst in C.DECOY_IPS or self.scanning.get(d["id"], 0) > ts:
+            got_in = not denied and self.first_allowed((d["id"], "internal", tgt, proto, p, ""))
+            if not (new or got_in) or dst in C.DECOY_IPS:
+                return
+            # During a sweep only blocked attempts and the sweep's own targets stay quiet.
+            if new and self.is_scanning(d, ts) and (denied or self.in_sweep(d, ts, dst, proto, port)):
                 return
             hot = SENSITIVE.get(p) if proto == 6 else None
             if newborn and not hot:
                 return                  # covered by the new-device event
             infra = proto not in (6, 17) or p in INFRA_PORTS or p == HIGH_PORT_INTERNAL
-            self.emit("new_internal", "high" if hot else "low" if infra else "medium", ts, d, fid, str(fid),
-                      f"{self.label(d)} first contact with {dst} on {hot or port_label(proto, p)}",
+            if not new and ts >= self.learn_until:      # alerted now, so not for baseline review
+                self.begin()
+                self.db.execute("UPDATE flows SET status='new' WHERE id=? AND status='learned'", (fid,))
+            what = "first contact with" if new else "was blocked before, now reached"
+            self.emit("new_internal" if new else "new_access", "high" if hot else "low" if infra else "medium",
+                      ts, d, fid, str(fid), f"{self.label(d)} {what} {dst} on {hot or port_label(proto, p)}",
                       {"ip": src, "port": port_label(proto, port), "denied": denied,
                        "policy": f.get("policyid"), "to_interface": f.get("dstintf")})
         else:
@@ -246,7 +255,7 @@ class Engine:
                 app = ""                # service names like udp/50321 are one per port
             country = f.get("dstcountry") or "Unknown"
             fid, new = self.touch(d, "external", country, proto, p, app, f, ts, n)
-            if new and not newborn and self.scanning.get(d["id"], 0) <= ts:
+            if new and not newborn and not self.is_scanning(d, ts):
                 hot = SENSITIVE.get(p) if proto == 6 else None
                 self.emit("new_external", "medium" if hot else "low", ts, d, fid, str(fid),
                           f"{self.label(d)} new outbound: {app or port_label(proto, p, 'external')} to {country}",
@@ -268,44 +277,81 @@ class Engine:
                 "INSERT INTO flows(device_id,scope,dst,proto,port,app,service,first_seen,last_seen,status) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (*key, f.get("service"), ts, ts, "learned" if ts < self.learn_until else "new")).lastrowid
-            fl = self.flow[key] = [fid, ts]
+            fl = self.flow[key] = [fid, ts, 0]
         fl[1] = max(fl[1], ts)
         self.bump(self.fd, (fl[0], local_day(ts)), n)
         cur = self.fdirty.get(fl[0], (0, 0, 0))
         self.fdirty[fl[0]] = (fl[1], cur[1] + n[0], cur[2] + n[1])
         return fl[0], new
 
+    def first_allowed(self, key):
+        """True once per flow, the first time a session on it is not denied."""
+        fl = self.flow[key]
+        if fl[2]:
+            return False
+        fl[2] = 1
+        self.fallowed.add(fl[0])
+        return True
+
+    def is_scanning(self, d, ts):
+        return any(until > ts for until in self.scanning.get(d["id"], {}).values())
+
+    def in_sweep(self, d, ts, dst, proto, port):
+        """Is this contact part of a sweep or port scan that already raised its own alert?"""
+        quiet = self.scanning.get(d["id"], {})
+        return any(quiet.get(k, 0) > ts for k in (("p", "in", proto, port), ("h", dst)))
+
+    def crowded(self, key, item, ts, limit):
+        """Sliding window: are there `limit` distinct items within WINDOW? Keeps only the latest `limit`,
+        so memory is bounded and a line that arrives late cannot clear the count."""
+        seen = self.win[key]
+        seen[item] = max(ts, seen.get(item, ts))
+        if len(seen) > limit:
+            del seen[min(seen, key=seen.get)]
+        return len(seen) == limit and max(seen.values()) - min(seen.values()) < WINDOW
+
+    def prune_windows(self, ts):
+        if abs(ts - self.win_pruned) < WINDOW:
+            return
+        self.win_pruned = ts
+        for k in [k for k, seen in self.win.items() if max(seen.values()) <= ts - WINDOW]:
+            del self.win[k]
+        for i in list(self.scanning):
+            self.scanning[i] = {k: until for k, until in self.scanning[i].items() if until > ts}
+            if not self.scanning[i]:
+                del self.scanning[i]
+
     def scan(self, d, ts, dst, proto, port, where):
         if ts < self.learn_until or proto not in (6, 17):
             return
-        if not 0 <= ts - self.win_start < WINDOW:
-            self.win_start, self.win = ts - ts % WINDOW, defaultdict(set)
+        self.prune_windows(ts)
         i = d["id"]
-        hosts = self.win[(i, "p", where, proto, port)]
-        hosts.add(dst)
+        key = ("p", where, proto, port)
         limit = C.SWEEP_HOSTS if where == "in" else C.OUTBOUND_SCAN_HOSTS
-        if len(hosts) == limit:
-            self.scanning[i] = ts + 3600
+        if self.crowded((i, *key), dst, ts, limit) and self.scanning[i].get(key, 0) <= ts:
+            self.scanning[i][key] = ts + 3600
             place = "internal hosts" if where == "in" else "internet hosts"
             self.emit("host_sweep", "high", ts, d, None, f"{i}:{where}:{proto}:{port}:{ts // 3600}",
                       f"{self.label(d)} swept {limit}+ {place} on {port_label(proto, port)}",
-                      {"ip": d["ip"], "window": "10 minutes", "examples": sorted(hosts)[:5]})
-            self.fold(d, ts)
+                      {"ip": d["ip"], "window": "10 minutes", "examples": sorted(self.win[(i, *key)])[:5]})
+            if where == "in":
+                self.fold(d, ts, "proto=? AND port=?", proto, min(port, HIGH_PORT_INTERNAL))
         if where == "in" and port < HIGH_PORT_INTERNAL:
-            ports = self.win[(i, "h", dst)]
-            ports.add(port)
-            if len(ports) == C.SCAN_PORTS:
-                self.scanning[i] = ts + 3600
+            key = ("h", dst)
+            if self.crowded((i, *key), port, ts, C.SCAN_PORTS) and self.scanning[i].get(key, 0) <= ts:
+                self.scanning[i][key] = ts + 3600
                 self.emit("port_scan", "high", ts, d, None, f"{i}:{dst}:{ts // 3600}",
                           f"{self.label(d)} tried {C.SCAN_PORTS}+ ports on {dst}",
-                          {"ip": d["ip"], "window": "10 minutes", "examples": sorted(ports)[:10]})
-                self.fold(d, ts)
+                          {"ip": d["ip"], "window": "10 minutes", "examples": sorted(self.win[(i, *key)])[:10]})
+                self.fold(d, ts, "dst=?", dst)
 
-    def fold(self, d, ts):
-        """The sweep alert replaces the single-host alerts that led up to it."""
+    def fold(self, d, ts, where, *args):
+        """The sweep alert replaces the single-host alerts that led up to it, and no others."""
         self.begin()
         self.db.execute("UPDATE events SET status='folded' WHERE kind='new_internal' AND device_id=? "
-                        "AND status='open' AND ts>=? AND ts<=?", (d["id"], ts - WINDOW, ts))
+                        "AND status='open' AND ts>? AND ts<=? AND flow_id IN "
+                        f"(SELECT id FROM flows WHERE device_id=? AND scope='internal' AND {where})",
+                        (d["id"], ts - WINDOW, ts + WINDOW, d["id"], *args))
 
     def utm(self, f, ts):
         skind = self.side(f.get("srcip", ""), f.get("srcintfrole"))

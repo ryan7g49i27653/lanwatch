@@ -39,11 +39,11 @@ def day_date(d):
 
 def read_file(db, eng, day, path, newest):
     """Read new complete lines. Returns the number processed."""
-    row = db.execute("SELECT offset,done FROM files WHERE name=?", (day,)).fetchone()
-    offset, done = (row[0], row[1]) if row else (0, 0)
+    row = db.execute("SELECT offset,done,error FROM files WHERE name=?", (day,)).fetchone()
+    offset, done, known_err = tuple(row) if row else (0, 0, None)
     if done:
         return 0
-    zipped, total, err = path.endswith(".gz"), 0, None
+    zipped, total, err, retry = path.endswith(".gz"), 0, None, False
     if not zipped and os.path.getsize(path) < offset:
         log(f"{day}: file shrank, reading it from the start")
         offset = 0
@@ -67,16 +67,21 @@ def read_file(db, eng, day, path, newest):
                         bad += 1
                     else:
                         last_ts = max(last_ts, ts)
-            except (EOFError, OSError, zlib.error) as e:
+            except (EOFError, gzip.BadGzipFile, zlib.error) as e:
                 err, eof = f"{type(e).__name__}: {e}", True
                 log(f"{day}: damaged file, kept what was readable ({err})")
-            finished = eof and running and (zipped or (not newest and time.time() - os.path.getmtime(path) > 120))
-            if count or finished:
+            except OSError as e:        # disk or network share trouble: carry on from here next pass
+                err, eof, retry = f"{type(e).__name__}: {e}", True, True
+                if err != known_err:
+                    log(f"{day}: read failed, will retry ({err})")
+            finished = eof and running and not retry and (zipped or (not newest and time.time() - os.path.getmtime(path) > 120))
+            if count or finished or err != known_err:
                 eng.write_pending()
                 db.execute(
                     "INSERT INTO files VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET offset=excluded.offset,"
                     "lines=lines+excluded.lines, done=excluded.done, error=excluded.error",
                     (day, offset, count, int(finished), err))
+                known_err = err
                 if last_ts:
                     set_meta(db, "last_log_ts", max(last_ts, int(get_meta(db, "last_log_ts", 0))))
                 if bad:

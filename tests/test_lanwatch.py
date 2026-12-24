@@ -12,7 +12,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import make_logs  # noqa: E402
-from lanwatch.parser import event_ts, ip_kind, is_private_mac, parse_line  # noqa: E402
+from lanwatch import collector, store  # noqa: E402
+from lanwatch.engine import Engine  # noqa: E402
+from lanwatch.parser import event_ts, ip_kind, is_private_mac, parse_line, to_int  # noqa: E402
 
 DECOY = "10.10.10.250"
 
@@ -88,7 +90,7 @@ def test_no_internet_devices(world):
 
 def test_expected_events_only(world):
     got = sorted(r[0] for r in q(world, "SELECT kind FROM events WHERE severity>1 AND status='open'"))
-    assert got == sorted(["new_internal", "new_device", "host_sweep", "deny_spike", "upload_spike",
+    assert got == sorted(["new_internal", "new_internal", "new_access", "new_device", "host_sweep", "host_sweep", "deny_spike", "upload_spike",
                           "decoy_touch", "new_inbound"])
 
 
@@ -214,3 +216,150 @@ def test_silence_alert_and_webhook(tmp_path):
 
 def test_days_seen_uses_local_days(world):
     assert q(world, "SELECT max(days) FROM flows")[0][0] <= 42
+
+
+# ---- engine and reader in-process ----
+T0 = (int(time.time()) - 3 * 86400) // 600 * 600       # on a 10-minute mark
+LAPTOP, NAS = make_logs.DEV[8], make_logs.DEV[4][1]
+
+
+class Net:
+    """An engine whose laptop is old enough for first-contact alerts."""
+    def __init__(self, folder, learn=0):
+        self.db = store.connect(f"{folder}/e.db")
+        store.init(self.db)
+        self.eng = Engine(self.db, learn)
+        self.hit(T0 - 5 * 86400, "10.10.10.200", 80)
+        self.skip = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+
+    def hit(self, ts, dst, port, action="close", **k):
+        assert self.eng.process(parse_line(make_logs.line(ts, 1, LAPTOP, dst, port, action, role=("lan", "lan"), **k)))
+
+    def restart(self):
+        self.eng.write_pending()
+        self.db.execute("COMMIT")
+        self.eng = Engine(self.db, self.eng.learn_until)
+
+    def alerts(self):
+        return [tuple(r) for r in self.db.execute(
+            "SELECT kind,severity FROM events WHERE status='open' AND id>? ORDER BY id", (self.skip,))]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_blocked_then_allowed_alerts_once(tmp_path, restart):
+    net = Net(tmp_path, learn=T0)
+    net.hit(T0 - 86400, NAS, 445, "deny")
+    if restart:
+        net.restart()
+    net.hit(T0 + 100, NAS, 445, "accept", logid="0000000020")      # long session, seen before it closes
+    if restart:
+        net.restart()
+    net.hit(T0 + 200, NAS, 445)
+    assert net.alerts() == [("new_access", 3)]
+    assert net.db.execute("SELECT status FROM flows WHERE port=445").fetchone()[0] == "new"
+
+
+def test_allowed_in_baseline_stays_quiet(tmp_path):
+    net = Net(tmp_path, learn=T0)
+    net.hit(T0 - 86400, NAS, 445)
+    net.hit(T0 + 100, NAS, 445, "deny")
+    net.hit(T0 + 200, NAS, 445)
+    assert net.alerts() == []
+
+
+def test_sweep_does_not_hide_a_real_session(tmp_path):
+    net = Net(tmp_path)
+    net.hit(T0, NAS, 3389)                                          # unrelated, just before the sweep
+    for i in range(20):
+        net.hit(T0 + 10 + i, f"10.10.10.{i + 101}", 22, "deny")
+    net.hit(T0 + 60, NAS, 5900, "deny")                             # blocked while sweeping: quiet
+    net.hit(T0 + 90, NAS, 445)
+    net.hit(T0 + 95, "10.10.10.105", 22)                            # a swept host lets it in
+    assert net.alerts() == [("new_internal", 3), ("host_sweep", 3), ("new_internal", 3), ("new_access", 3)]
+
+
+@pytest.mark.parametrize("start,late", [(-14, None), (10, 14)])
+def test_sweep_across_mark_or_with_late_line(tmp_path, start, late):
+    net = Net(tmp_path)
+    for i in range(28):
+        net.hit(T0 - 1 if i == late else T0 + start + i, f"10.10.10.{i + 101}", 8080, "deny")
+    assert net.alerts() == [("host_sweep", 3)]
+
+
+def test_port_scan_across_mark(tmp_path):
+    net = Net(tmp_path)
+    for i in range(30):
+        net.hit(T0 - 15 + i, NAS, 8000 + i, "deny")
+    assert net.alerts() == [("port_scan", 3)]
+
+
+def test_slow_contacts_are_not_a_sweep(tmp_path):
+    net = Net(tmp_path)
+    for i in range(40):                                             # 14 hosts in any 10 minutes
+        net.hit(T0 + i * 43, f"10.10.10.{i + 101}", 8080, "deny")
+    assert "host_sweep" not in {k for k, _ in net.alerts()}
+
+
+def test_old_database_gains_allowed_column(tmp_path):
+    db = store.connect(f"{tmp_path}/old.db")
+    db.executescript(store.SCHEMA)
+    db.execute("ALTER TABLE flows DROP COLUMN allowed")
+    db.execute("INSERT INTO flows(device_id,scope,dst,proto,port,app,sessions) VALUES"
+               "(1,'internal','a',6,1,'',5),(1,'internal','b',6,1,'',0)")
+    store.init(db)
+    store.init(db)
+    assert [r[0] for r in db.execute("SELECT allowed FROM flows ORDER BY dst")] == [1, 0]
+
+
+def test_malformed_numbers_do_not_stop_the_collector(tmp_path):
+    net = Net(tmp_path)
+    for bad in ("9" * 20, "9" * 5000, "\u00b2", "\u0663", "-1", "1e9"):
+        net.hit(T0, "17.1.1.1", 443, sent=bad, rcvd=bad)
+        net.hit(T0, "17.1.1.1", bad, proto=bad)
+    for _ in range(collector.BATCH_LINES):
+        net.eng.bump(net.eng.h, (0, 1), [1, 0, to_int("9" * 14), 0])
+    net.restart()
+    assert to_int("123") == 123
+    f = {"date": "2026-12-01", "time": "10:00:00"}
+    assert event_ts({**f, "eventtime": "\u00b2" * 10, "tz": "-0500"}) == 1796137200
+    assert event_ts({**f, "tz": "+9900"}) is None
+    event_ts({"date": "0001-01-01", "time": "00:00:00"})            # any answer, no exception
+
+
+@pytest.mark.parametrize("suffix", ["", ".gz"])
+@pytest.mark.parametrize("fail_at", [1, 41])
+def test_read_error_is_retried_without_loss(tmp_path, monkeypatch, suffix, fail_at):
+    path = f"{tmp_path}/20261201{suffix}"
+    real = gzip.open if suffix else open
+    with real(path, "wt") as fh:
+        fh.writelines(make_logs.line(T0 + i, i, LAPTOP, "17.1.1.1", 443) for i in range(100))
+    os.utime(path, (T0, T0))
+    net = Net(tmp_path)
+
+    class Flaky:
+        def __init__(self, *a):
+            self.fh, self.n = real(*a), 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+
+        def seek(self, n):
+            self.fh.seek(n)
+
+        def readline(self, n):
+            self.n += 1
+            if self.n == fail_at:
+                raise OSError(5, "Input/output error")
+            return self.fh.readline(n)
+
+    def read():
+        n = collector.read_file(net.db, net.eng, "20261201", path, False)
+        return n, *net.db.execute("SELECT lines,done,error IS NOT NULL FROM files").fetchone()
+    with monkeypatch.context() as m:
+        m.setattr(*((collector.gzip, "open") if suffix else (collector, "open")), Flaky, raising=False)
+        assert read() == (fail_at - 1, fail_at - 1, 0, 1)
+    assert read() == (101 - fail_at, 100, 1, 0)
+    assert read() == (0, 100, 1, 0)

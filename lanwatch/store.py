@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS flows(
   first_seen INTEGER, last_seen INTEGER, days INTEGER NOT NULL DEFAULT 0,
   sessions INTEGER NOT NULL DEFAULT 0, denies INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'new',
+  allowed INTEGER NOT NULL DEFAULT 0,   -- internal only: a session has got through
   UNIQUE(device_id, scope, dst, proto, port, app));
 CREATE TABLE IF NOT EXISTS hourly(
   hour INTEGER, device_id INTEGER, sessions INTEGER, denies INTEGER, sent INTEGER, rcvd INTEGER,
@@ -52,6 +53,11 @@ def connect(path):
 
 def init(db):
     db.executescript(SCHEMA)
+    db.execute("BEGIN IMMEDIATE")       # the collector and web may both start here
+    if "allowed" not in {r[1] for r in db.execute("PRAGMA table_info(flows)")}:
+        db.execute("ALTER TABLE flows ADD COLUMN allowed INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE flows SET allowed=1 WHERE scope='internal' AND sessions>0")
+    db.execute("COMMIT")
 
 
 def get_meta(db, k, default=None):

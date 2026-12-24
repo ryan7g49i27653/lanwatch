@@ -31,7 +31,7 @@ def build(folder, days=45, now=None, per_hour=40, gap=(), plain=3):
     os.makedirs(folder, exist_ok=True)
     now = int(now or time.time())
     mid = time.mktime(time.strptime(time.strftime("%Y%m%d", time.localtime(now)), "%Y%m%d"))
-    imac, mini, tv, _, nas, printer, _, thermo, laptop, cam, _, phone = DEV
+    imac, mini, tv, kitchen, nas, printer, bell, thermo, laptop, cam, _, phone = DEV
     for back in range(days - 1, -1, -1):
         if back in gap:
             continue
@@ -59,6 +59,13 @@ def build(folder, days=45, now=None, per_hour=40, gap=(), plain=3):
             add(start + h * 3600 + 100, laptop, "17.5.5.5", 443, "accept", app="HTTPS", country="United States", logid="0000000020", sent=10**9)
         if back == 30:                                          # learned quietly, belongs in review
             add(start + 40000, printer, nas[1], 22, role=("lan", "lan"))
+            add(start + 41000, bell, nas[1], 445, "deny", role=("lan", "lan"))
+        if back == 6:                                           # sweep across a 10-minute mark, with one real SMB session
+            for i in range(28):
+                add(start + 43200 - 14 + i, kitchen, f"10.10.10.{i + 101}", 8080, "deny", role=("lan", "lan"))
+            add(start + 43260, kitchen, nas[1], 445, role=("lan", "lan"))
+        if back == 4:                                           # blocked in the baseline, now gets through
+            add(start + 12000, bell, nas[1], 445, role=("lan", "lan"))
         if back == 5:                                           # camera pivots to the NAS over SMB
             add(start + 11000, cam, nas[1], 445, role=("lan", "lan"))
         if back == 3:                                           # unknown device appears, then sweeps SSH

@@ -33,6 +33,7 @@ History can contain something bad. **Baseline review** on the dashboard lists le
 | Sweep or port scan | High | 15 internal hosts on one port, 20 ports on one host, or 10 internet hosts on SSH, SMB, RDP and similar, within 10 minutes |
 | Internet reached inside | High | First allowed inbound session to a host and port |
 | First contact | High on admin ports, otherwise medium | Device talks to an internal host and port it never has |
+| Blocked, now allowed | High on admin ports, otherwise medium | First session to get through to an internal host and port that was only ever denied |
 | IPS or antivirus hit | Medium or high | FortiGate UTM log involving one of your devices |
 | New device | Medium, low if the MAC is randomized | MAC never seen before |
 | Denied, session or upload spike | Medium | Above the floor in `.env`, and the highest for that time of day in 14 days |

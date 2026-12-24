@@ -20,7 +20,7 @@ def parse_line(line):
 def event_ts(f):
     """Epoch seconds. Prefers eventtime (s, ms, us or ns depending on version)."""
     et = f.get("eventtime", "")
-    if et.isdigit() and len(et) >= 10:
+    if et.isascii() and et.isdigit() and len(et) >= 10:
         return int(et[:10])
     try:
         dt = datetime.strptime(f["date"] + " " + f["time"], "%Y-%m-%d %H:%M:%S")
@@ -29,8 +29,14 @@ def event_ts(f):
     tz = f.get("tz", "")
     if re.fullmatch(r"[+-]\d{4}", tz):
         off = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:5]))
-        return int(dt.replace(tzinfo=timezone(-off if tz[0] == "-" else off)).timestamp())
-    return int(dt.timestamp())
+        try:
+            dt = dt.replace(tzinfo=timezone(-off if tz[0] == "-" else off))
+        except ValueError:              # offset of a day or more
+            return None
+    try:
+        return int(dt.timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 @lru_cache(maxsize=50000)
@@ -69,4 +75,5 @@ def local_day(ts):
 
 
 def to_int(v):
-    return int(v) if v and v.isdigit() else 0
+    """Malformed or absurd values count as 0. 14 digits is 100 TB, so a whole batch still sums within 64 bits."""
+    return int(v) if v and len(v) <= 14 and v.isascii() and v.isdigit() else 0
