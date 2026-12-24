@@ -7,6 +7,7 @@ const el = (tag, attrs = {}, ...kids) => {
     if (v === null || v === undefined || v === false) continue;
     if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
     else if (k === 'class') n.className = v;
+    else if (k === 'key') n.sortKey = v;                  // what a table cell sorts by, when not its text
     else n.setAttribute(k, v);
   }
   n.append(...kids.filter(k => k !== null && k !== undefined).map(k => k instanceof Node ? k : String(k)));
@@ -26,6 +27,32 @@ const day = t => new Date(t * 1000).toLocaleDateString([], {month: 'short', day:
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; };
 const plural = (n, w) => `${full(n)} ${w}${n === 1 ? '' : 's'}`;
 let range = '7d', devs = [];
+
+// Click a header to sort by it, click again to reverse. The choice is kept by name, so a live update doesn't undo it.
+const sorts = {}, order = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+const macKey = m => m ? parseInt(m.replace(/[^0-9a-f]/gi, ''), 16) : '';
+function sortable(table, name) {
+  const [head, ...rows] = table.rows;
+  if (!head || !head.querySelector('th')) return table;
+  const keyOf = (row, i) => { const c = row.cells[i]; return c ? c.sortKey ?? c.textContent.trim() : ''; };
+  const apply = () => {
+    const s = sorts[name], i = s ? [...head.cells].findIndex(th => th.dataset.col === s.col) : -1;
+    for (const th of head.cells) if (th.dataset.col) th.setAttribute('aria-sort', i >= 0 && th === head.cells[i] ? (s.down ? 'descending' : 'ascending') : 'none');
+    if (i < 0) return;
+    const list = rows.map(row => ({row, k: keyOf(row, i)}));
+    list.sort((a, b) => (a.k === '') - (b.k === '') ||      // blanks go last either way
+      (typeof a.k === 'number' && typeof b.k === 'number' ? a.k - b.k : order.compare(a.k, b.k)) * (s.down ? -1 : 1));
+    head.after(...list.map(x => x.row));
+  };
+  for (const th of head.cells) {
+    const col = th.textContent;
+    if (!col || col === 'Trend') continue;                // buttons and sparklines have no order
+    th.dataset.col = col;
+    th.replaceChildren(el('button', {onclick: () => { sorts[name] = {col, down: sorts[name]?.col === col && !sorts[name].down}; apply(); }}, col));
+  }
+  apply();
+  return table;
+}
 
 async function api(path, body) {
   const r = await fetch(path + (path.includes('?') ? '&' : '?') + 'range=' + range, body ? {
@@ -136,8 +163,8 @@ function columns(box, data, keys, unit, {fmt: value = full, axis = null, gap: ho
   if (!data.length) { box.replaceChildren(el('p', {class: 'empty'}, none)); return; }
   if (asTable) {
     const at = box.firstElementChild?.scrollTop || 0;
-    box.replaceChildren(el('div', {class: 'tbl'}, el('table', {}, el('tr', {}, el('th', {}, unit === 'hour' ? 'Hour' : 'Day'), ...keys.map(k => el('th', {class: 'n'}, k.name))),
-      ...data.toReversed().map(d => el('tr', {}, el('td', {}, d.t), ...keys.map(k => el('td', {class: 'n'}, value(d[k.id]))))))));
+    box.replaceChildren(el('div', {class: 'tbl'}, sortable(el('table', {}, el('tr', {}, el('th', {}, unit === 'hour' ? 'Hour' : 'Day'), ...keys.map(k => el('th', {class: 'n'}, k.name))),
+      ...data.toReversed().map(d => el('tr', {}, el('td', {}, d.t), ...keys.map(k => el('td', {class: 'n', key: d[k.id]}, value(d[k.id])))))), box.id)));
     box.firstElementChild.scrollTop = at;
     return;
   }
@@ -210,36 +237,41 @@ function drawCharts() { if (last) { drawSparks(last); for (const id in CHARTS) C
 
 const deviceLink = (id, name) => el('button', {class: 'link', onclick: () => openDevice(id)}, name);
 const headRow = (text, numbers = [], tail = []) => el('tr', {}, ...text.map(h => el('th', {}, h)), ...numbers.map(h => el('th', {class: 'n'}, h)), ...tail.map(h => el('th', {}, h)));
-const num = v => el('td', {class: 'n'}, v);
+const num = (v, key) => el('td', {class: 'n', key}, v);
+const time = (t, fmt) => el('td', {key: t}, fmt(t));
 
 function drawRisky(list) {
   const act = (id, action) => async ev => { ev.target.disabled = true; await api('/api/review', {ids: [id], action}); load(true); };
   const tag = {learned: 'before alerts', known: 'approved', flagged: 'flagged', new: 'new'};
   $('#risky').replaceChildren(...(list.length ? [headRow(['From', 'To', 'Port'], ['Sessions', 'Blocked', 'Sent'], ['Last seen', 'Status', '']),
     ...list.map(f => el('tr', {}, el('td', {}, deviceLink(f.device_id, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label, f.app && f.app.toUpperCase() !== f.port_label.toUpperCase() ? ` (${f.app})` : ''),
-      num(full(f.n)), num(full(f.nd)), num(bytes(f.sent)), el('td', {}, ago(f.last_seen)), el('td', {}, tag[f.status] || f.status),
+      num(full(f.n), f.n), num(full(f.nd), f.nd), num(bytes(f.sent), f.sent), time(f.last_seen, ago), el('td', {}, tag[f.status] || f.status),
       el('td', {}, ...(f.status === 'learned' ? [el('button', {onclick: act(f.id, 'approve')}, 'Approve'), ' ', el('button', {onclick: act(f.id, 'flag')}, 'Flag')] : []))))]
     : [el('tr', {}, el('td', {class: 'empty'}, 'None in this range.'))]));
+  sortable($('#risky'), 'risky');
 }
 
 function drawExposed(list) {
   $('#exposed').replaceChildren(...(list.length ? [headRow(['Host', 'Port'], ['Sessions'], ['First seen', 'Last seen']),
-    ...list.map(f => el('tr', {}, el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions)), el('td', {}, day(f.first_seen)), el('td', {}, ago(f.last_seen))))]
+    ...list.map(f => el('tr', {}, el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions), f.sessions), time(f.first_seen, day), time(f.last_seen, ago)))]
     : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing has been reached from the internet.'))]));
+  sortable($('#exposed'), 'exposed');
 }
 
 function drawPaths(list) {
   const tag = {known: 'approved', flagged: 'flagged', new: 'new'};
   $('#paths').replaceChildren(...(list.length ? [headRow(['From', 'To', 'Port'], ['Sessions', 'Blocked'], ['First seen', 'Last seen', 'Status']),
-    ...list.map(f => el('tr', {}, el('td', {}, deviceLink(f.device_id, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions)), num(full(f.denies)),
-      el('td', {}, when(f.first_seen)), el('td', {}, ago(f.last_seen)), el('td', {}, tag[f.status] || f.status)))]
+    ...list.map(f => el('tr', {}, el('td', {}, deviceLink(f.device_id, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions), f.sessions), num(full(f.denies), f.denies),
+      time(f.first_seen, when), time(f.last_seen, ago), el('td', {}, tag[f.status] || f.status)))]
     : [el('tr', {}, el('td', {class: 'empty'}, 'None in this range.'))]));
+  sortable($('#paths'), 'paths');
 }
 
 function drawUploads(u, draw) {
   $('#uploads').replaceChildren(...(u.top.length ? [headRow(['Device', 'Trend'], ['Sent', 'Share']),
-    ...u.top.map(d => el('tr', {}, el('td', {}, deviceLink(d.id, d.device)), el('td', {class: 'spark'}, spark(d.days, 120, 24, draw)), num(bytes(d.sent)), num(Math.round(d.sent / u.total * 100) + '%')))]
+    ...u.top.map(d => el('tr', {}, el('td', {}, deviceLink(d.id, d.device)), el('td', {class: 'spark'}, spark(d.days, 120, 24, draw)), num(bytes(d.sent), d.sent), num(Math.round(d.sent / u.total * 100) + '%', d.sent)))]
     : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing sent in this range.'))]));
+  sortable($('#uploads'), 'uploads');
 }
 
 const nameOf = d => d.label || d.name || d.ip || d.key;
@@ -249,20 +281,22 @@ function drawDevices() {
   $('#devices').replaceChildren(
     el('tr', {}, ...['Device', 'IP', 'MAC', 'Last seen'].map(h => el('th', {}, h)), ...['Alerts', 'Sessions', 'Denied', 'Sent', 'Received'].map(h => el('th', {class: 'n'}, h))),
     ...(list.length ? list.map(d => el('tr', {},
-      el('td', {}, el('button', {class: 'link', onclick: () => openDevice(d.id)}, nameOf(d)), d.status === 'new' ? el('span', {class: 'tag'}, 'new') : null),
-      el('td', {}, d.ip || ''), el('td', {}, d.mac || 'unknown', d.randomized ? el('span', {class: 'tag'}, 'randomized') : null),
-      el('td', {}, ago(d.last_seen)), ...[full(d.alerts), full(d.sessions), full(d.denies), bytes(d.sent), bytes(d.rcvd)].map(v => el('td', {class: 'n'}, v))))
+      el('td', {key: nameOf(d)}, el('button', {class: 'link', onclick: () => openDevice(d.id)}, nameOf(d)), d.status === 'new' ? el('span', {class: 'tag'}, 'new') : null),
+      el('td', {}, d.ip || ''), el('td', {key: macKey(d.mac)}, d.mac || 'unknown', d.randomized ? el('span', {class: 'tag'}, 'randomized') : null),
+      time(d.last_seen, ago), num(full(d.alerts), d.alerts), num(full(d.sessions), d.sessions), num(full(d.denies), d.denies), num(bytes(d.sent), d.sent), num(bytes(d.rcvd), d.rcvd)))
       : [el('tr', {}, el('td', {colspan: 9, class: 'empty'}, 'No devices match.'))]));
+  sortable($('#devices'), 'devices');
 }
 
 function drawReview(list) {
   const act = (ids, action) => async () => { await api('/api/review', {ids, action}); load(true); };
   $('#review').replaceChildren(...(list.length ? [
     el('tr', {}, ...['From', 'To', 'Port', 'Last seen'].map(h => el('th', {}, h)), el('th', {class: 'n'}, 'Days seen'), el('th', {class: 'n'}, 'Sessions'), el('th', {})),
-    ...list.map(f => el('tr', {}, el('td', {}, el('button', {class: 'link', onclick: () => openDevice(f.device_id)}, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), el('td', {}, day(f.last_seen)),
-      el('td', {class: 'n'}, full(f.days)), el('td', {class: 'n'}, full(f.sessions)),
+    ...list.map(f => el('tr', {}, el('td', {}, el('button', {class: 'link', onclick: () => openDevice(f.device_id)}, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), time(f.last_seen, day),
+      num(full(f.days), f.days), num(full(f.sessions), f.sessions),
       el('td', {}, el('button', {onclick: act([f.id], 'approve')}, 'Approve'), ' ', el('button', {onclick: act([f.id], 'flag')}, 'Flag'))))]
     : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing left to review.'))]));
+  sortable($('#review'), 'review');
 }
 
 function drawMutes(list) {
@@ -274,10 +308,10 @@ function drawMutes(list) {
 async function openDevice(id) {
   const {device: d, flows} = await api('/api/devices/' + id), box = $('#drawer');
   const input = el('input', {value: d.label || '', maxlength: 80, placeholder: d.name || 'Friendly name', 'aria-label': 'Friendly name'});
-  const table = (title, rows, head) => rows.length ? [el('h3', {}, title), el('div', {class: 'scroll'}, el('table', {},
+  const table = (title, rows, head) => rows.length ? [el('h3', {}, title), el('div', {class: 'scroll'}, sortable(el('table', {},
     el('tr', {}, ...head.map(h => el('th', {}, h)), ...['Sessions', 'Denied'].map(h => el('th', {class: 'n'}, h)), el('th', {}, 'First seen')),
     ...rows.map(f => el('tr', {}, el('td', {}, f.dst), el('td', {}, f.port_label), head.length > 2 ? el('td', {}, f.app) : null,
-      el('td', {class: 'n'}, full(f.n)), el('td', {class: 'n'}, full(f.nd)), el('td', {}, day(f.first_seen), f.status === 'new' ? el('span', {class: 'tag'}, 'new') : null)))))] : [];
+      num(full(f.n), f.n), num(full(f.nd), f.nd), el('td', {key: f.first_seen}, day(f.first_seen), f.status === 'new' ? el('span', {class: 'tag'}, 'new') : null)))), title))] : [];
   const facts = {IP: d.ip, MAC: d.mac, Reported: d.name, System: d.os, Type: d.vendor, Interface: d.intf, 'First seen': d.first_seen ? day(d.first_seen) : null, 'Last seen': d.last_seen ? when(d.last_seen) : null};
   const by = s => flows.filter(f => f.scope === s);
   box.replaceChildren(el('div', {class: 'head'}, el('h2', {}, nameOf(d)), el('button', {onclick: () => box.close()}, 'Close')),

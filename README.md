@@ -57,7 +57,8 @@ database upgrades itself. A change to what gets counted applies from then on; pa
 
 ## What the dashboard shows
 
-It updates itself about every 20 seconds while the tab is visible. Besides alerts, devices and traffic over time:
+It updates itself about every 20 seconds while the tab is visible. Click a table header to
+sort by it, and again to reverse. Besides alerts, devices and traffic over time:
 
 - **Risky outbound connections:** SSH, SMB, RDP, database and similar ports from your devices to the internet. This
   includes what was learned from history, which never alerts. Flag one to turn it into an alert.
