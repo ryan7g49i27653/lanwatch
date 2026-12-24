@@ -52,10 +52,16 @@ Passive network anomaly tracking for a home network. Reads FortiGate syslog file
 
 ## Status
 Running on the target server since 2026-12-24. The image builds from the real base, and parsing is confirmed on real
-FortiGate logs. Thresholds are still the defaults, to be tuned after the first replay.
+FortiGate logs. The first replay is done. Thresholds are still the defaults: tuning is waiting for clean data.
+
+Known limits:
+- Spike alerts repeat every hour, even when a value only just beats the previous high (`Engine.score_hour`).
+  Requiring a bigger jump, such as 1.5x, would cut a lot of noise.
+- The events API returns 300 alerts at most, so it can't give full counts by type.
+- DNS log lines are fully parsed and then discarded, which slows big imports.
 
 ## Backlog
-1. Tune thresholds after the first replay
+1. Tune thresholds once there is clean data
 2. CI: tests, image build, dependency and image scanning. Nothing tests the JavaScript yet, not even its syntax
 3. More panels from stored data: destination countries, most blocked devices, DNS bypass (ports 53 and 853)
 4. FortiGate login failures (admin, VPN) and web or DNS filter blocks. Not collected today: check the logs have them
