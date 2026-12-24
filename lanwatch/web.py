@@ -3,7 +3,7 @@ import hmac
 import json
 import secrets
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 
 from flask import Flask, abort, g, jsonify, redirect, request
 
@@ -167,14 +167,67 @@ def summary():
 @app.get("/api/series")
 def series():
     t = since()
+    fresh = max(t, int(get_meta(db(), "learn_until", 0)))
     hourly = RANGES.get(request.args.get("range"), 168) <= 168
     size = "%Y-%m-%d %H:00" if hourly else "%Y-%m-%d"
-    return jsonify(unit="hour" if hourly else "day", points=rows(
-        f"SELECT strftime('{size}',h.hour,'unixepoch','localtime') t, "
-        "sum(CASE WHEN d.key='internet' THEN 0 ELSE sessions END) sessions, "
-        "sum(CASE WHEN d.key='internet' THEN 0 ELSE denies END) internal_denies, "
-        "sum(CASE WHEN d.key='internet' THEN denies ELSE 0 END) internet_denies "
-        "FROM hourly h JOIN devices d ON d.id=h.device_id WHERE hour>=? GROUP BY 1 ORDER BY 1", t))
+
+    def bucket(col):
+        return f"strftime('{size}',{col},'unixepoch','localtime') t"
+    return jsonify(
+        unit="hour" if hourly else "day",
+        points=rows(
+            f"SELECT {bucket('h.hour')}, "
+            "sum(CASE WHEN d.key='internet' THEN 0 ELSE sessions END) sessions, "
+            "sum(CASE WHEN d.key='internet' THEN 0 ELSE denies END) internal_denies, "
+            "sum(CASE WHEN d.key='internet' THEN denies ELSE 0 END) internet_denies, "
+            "count(DISTINCT CASE WHEN d.key!='internet' THEN d.id END) active "
+            "FROM hourly h JOIN devices d ON d.id=h.device_id WHERE hour>=? GROUP BY 1 ORDER BY 1", t),
+        # Kept apart from the traffic points, so a bucket without logs still shows as a hole.
+        alerts=rows(f"SELECT {bucket('ts')}, sum(severity>=3) high, sum(severity=2) medium, sum(severity=1) low "
+                    "FROM events WHERE ts>=? AND status!='folded' GROUP BY 1 ORDER BY 1", t),
+        devices=rows(f"SELECT {bucket('first_seen')}, count(*) n FROM devices WHERE first_seen>=? AND key!='internet' "
+                     "GROUP BY 1 ORDER BY 1", fresh),
+        paths=rows(f"SELECT {bucket('first_seen')}, count(*) n FROM flows WHERE first_seen>=? AND scope='internal' "
+                   "GROUP BY 1 ORDER BY 1", fresh))
+
+
+@app.get("/api/security")
+def security():
+    t = since()
+    risky = rows(
+        "SELECT f.id, f.dst, f.proto, f.port, f.app, f.first_seen, f.last_seen, f.status, d.id device_id, "
+        "coalesce(d.label,d.name,d.ip,d.key) device, coalesce(sum(x.sessions),0) n, coalesce(sum(x.denies),0) nd, "
+        "coalesce(sum(x.sent),0) sent FROM flows f JOIN devices d ON d.id=f.device_id LEFT JOIN flow_daily x ON "
+        "x.flow_id=f.id AND x.day>=? WHERE f.scope='external' AND f.proto=6 AND f.last_seen>=? AND "
+        f"f.port IN({','.join('?' * len(HOT))}) GROUP BY f.id "
+        "ORDER BY f.status='known', n>0 DESC, f.last_seen DESC LIMIT 200", local_day(t), t, *HOT)
+    for f in risky:
+        f["port_label"] = SENSITIVE[f["port"]]
+    exposed = rows("SELECT f.dst, f.proto, f.port, f.sessions, f.first_seen, f.last_seen, f.status FROM flows f "
+                   "WHERE f.scope='inbound' ORDER BY f.last_seen DESC LIMIT 200")
+    for f in exposed:
+        f["port_label"] = SENSITIVE.get(f["port"]) if f["proto"] == 6 else None
+        f["port_label"] = f["port_label"] or port_label(f["proto"], f["port"])
+    return jsonify(risky=risky, exposed=exposed, uploads=uploads(t))
+
+
+def uploads(t, top=8):
+    """Bytes sent to the internet per day. Hourly totals would mix in copies between your own devices."""
+    first, last = local_day(t), local_day(int(time.time()))
+    total, per = [0] * (last - first + 1), {}
+    # CROSS JOIN keeps flows on the outside, so flow_daily is read through its key instead of end to end.
+    for i, day, sent in db().execute(
+            "SELECT f.device_id, x.day, sum(x.sent) FROM flows f CROSS JOIN flow_daily x ON x.flow_id=f.id AND "
+            "x.day BETWEEN ? AND ? WHERE f.scope='external' AND f.last_seen>=? GROUP BY 1,2", (first, last, t)):
+        per.setdefault(i, [0] * len(total))[day - first] = sent
+        total[day - first] += sent
+    lead = next((n for n, v in enumerate(total) if v), len(total))      # skip days from before there were any logs
+    first, total, per = first + lead, total[lead:], {i: v[lead:] for i, v in per.items()}
+    best = sorted((i for i in per if sum(per[i])), key=lambda i: -sum(per[i]))[:top]
+    names = {r["id"]: r["device"] for r in rows(
+        f"SELECT id, coalesce(label,name,ip,key) device FROM devices WHERE id IN({','.join('?' * len(best))})", *best)}
+    return {"days": [{"t": str(date(1970, 1, 1) + timedelta(days=first + n)), "sent": v} for n, v in enumerate(total)],
+            "total": sum(total), "top": [{"id": i, "device": names.get(i), "sent": sum(per[i]), "days": per[i]} for i in best]}
 
 
 @app.get("/api/events")

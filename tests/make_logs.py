@@ -60,6 +60,8 @@ def build(folder, days=45, now=None, per_hour=40, gap=(), plain=3):
         if back == 30:                                          # learned quietly, belongs in review
             add(start + 40000, printer, nas[1], 22, role=("lan", "lan"))
             add(start + 41000, bell, nas[1], 445, "deny", role=("lan", "lan"))
+        if back == 35:                                          # learned quietly, belongs in risky outbound
+            add(start + 42000, nas, "185.10.10.20", 22, app="SSH", country="Netherlands")
         if back == 6:                                           # sweep across a 10-minute mark, with one real SMB session
             for i in range(28):
                 add(start + 43200 - 14 + i, kitchen, f"10.10.10.{i + 101}", 8080, "deny", role=("lan", "lan"))

@@ -502,3 +502,52 @@ def test_housekeeping_ignores_an_outage(tmp_path):
     net.db.execute("COMMIT")
     collector.housekeeping(net.db, net.eng)
     assert dev in net.eng.dev_by_id
+
+
+def test_security_panels(web, world):
+    sec = web.get("/api/security?range=90d").json
+    ssh = [f for f in sec["risky"] if f["device"] == "nas"]
+    assert [(f["port_label"], f["dst"], f["n"], f["status"]) for f in ssh] == [("SSH", "Netherlands", 1, "learned")]
+    assert web.get("/api/security?range=24h").json["risky"] == []
+    assert q(world, "SELECT count(*) FROM events WHERE kind='new_external' AND title LIKE 'nas%'") == [(0,)]    # never alerted
+    assert [(f["port_label"], f["sessions"]) for f in sec["exposed"]] == [("TCP/8443", 1)]
+    # Flagging a learned outbound path turns it into an alert.
+    assert web.post("/api/review", headers={"X-Lanwatch": "1"}, json={"ids": [ssh[0]["id"]], "action": "flag"}).status_code == 200
+    assert next(f for f in web.get("/api/security?range=90d").json["risky"] if f["id"] == ssh[0]["id"])["status"] == "flagged"
+
+
+@pytest.mark.parametrize("span", ["24h", "7d", "90d"])
+def test_uploads_count_internet_traffic_only(web, world, span):
+    up = web.get(f"/api/security?range={span}").json["uploads"]
+    assert up["total"] == sum(d["sent"] for d in up["days"]) >= sum(d["sent"] for d in up["top"])
+    assert all(d["sent"] == sum(d["days"]) and len(d["days"]) == len(up["days"]) for d in up["top"])
+    if span == "90d":
+        assert up["top"][0]["device"] == "macmini-ubuntu" and up["top"][0]["sent"] > 2_400_000_000
+        assert up["total"] == q(world, "SELECT sum(x.sent) FROM flow_daily x JOIN flows f ON f.id=x.flow_id WHERE f.scope='external'")[0][0]
+
+
+@pytest.mark.parametrize("span", ["24h", "30d"])
+def test_series_matches_events(web, world, span):
+    s = web.get(f"/api/series?range={span}").json
+    since = int(time.time()) - {"24h": 1, "30d": 30}[span] * 86400
+    n = q(world, f"SELECT count(*) FROM events WHERE status!='folded' AND ts>={since}")[0][0]
+    assert sum(a["high"] + a["medium"] + a["low"] for a in s["alerts"]) == n
+    assert s["points"] and all(p["active"] <= 14 for p in s["points"])
+
+
+def test_panels_with_an_empty_database(tmp_path, web, monkeypatch):
+    from lanwatch import web as w
+    store.init(store.connect(f"{tmp_path}/empty.db"))
+    monkeypatch.setattr(w.C, "DB_PATH", f"{tmp_path}/empty.db")
+    c = web.application.test_client()
+    assert sign_in(c).status_code == 200
+    assert c.get("/api/security").json == {"risky": [], "exposed": [], "uploads": {"days": [], "total": 0, "top": []}}
+    assert c.get("/api/series").json["points"] == []
+
+
+def test_page_never_builds_html_from_strings():
+    static = os.path.join(os.path.dirname(collector.__file__), "static")
+    for name in os.listdir(static):
+        text = open(f"{static}/{name}").read()
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", " style=", " onclick="):
+            assert bad not in text, (name, bad)

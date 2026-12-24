@@ -35,21 +35,51 @@ async function api(path, body) {
   return r.json();
 }
 
-function tile(label, value, note) {
-  return el('dl', {class: 'tile'}, el('dt', {}, label), el('dd', {}, value), note ? el('p', {}, note) : null);
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const setText = (n, t) => { if (n.textContent !== t) n.textContent = t; };
+
+// Roll a number from what it shows now to its new value.
+const shown = new WeakMap();
+function count(node, to, fmt) {
+  const was = shown.get(node) || {n: 0};
+  cancelAnimationFrame(was.raf);
+  const now = {n: to}; shown.set(node, now);
+  if (was.n === to || calm.matches || document.hidden) { setText(node, fmt(to)); return; }
+  const t0 = performance.now(), step = t => {
+    const p = Math.min(1, Math.max(0, (t - t0) / 700));
+    setText(node, fmt(Math.round(was.n + (to - was.n) * (1 - (1 - p) ** 3))));
+    if (p < 1) now.raf = requestAnimationFrame(step);
+  };
+  now.raf = requestAnimationFrame(step);
+}
+
+const tiles = {};
+function tile(id, label, value, note, fmt = full) {
+  if (!tiles[id]) {
+    const t = tiles[id] = {dd: el('dd'), note: el('p'), spark: el('div', {class: 'spark', 'aria-hidden': 'true'})};
+    $('#tiles').append(el('dl', {class: 'tile'}, el('dt', {}, label), t.dd, t.note, t.spark));
+  }
+  count(tiles[id].dd, value, fmt);
+  setText(tiles[id].note, note);
+}
+
+function spark(values, W, H, draw) {
+  const max = Math.max(...values, 1), x = i => values.length > 1 ? i * W / (values.length - 1) : W / 2, y = v => H - 2 - v / max * (H - 4);
+  const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  return svg('svg', {viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: draw && !calm.matches ? 'draw' : ''},
+    svg('path', {class: 'area', d: `${line}L${x(values.length - 1)},${H}L${x(0)},${H}Z`}), svg('path', {class: 'line', d: line, pathLength: 1}));
 }
 
 function drawSummary(s) {
   const o = s.open, urgent = (o.critical || 0) + (o.high || 0);
-  $('#tiles').replaceChildren(
-    tile('Open high alerts', full(urgent), `${full(o.medium || 0)} medium, ${full(o.low || 0)} low`),
-    tile('Active devices', full(s.active)),
-    tile('New devices', full(s.new_devices)),
-    tile('New internal paths', full(s.new_paths), 'device, host and port'),
-    tile('Denied sessions', short(s.denies), `of ${short(s.sessions + s.denies)} total`));
+  tile('high', 'Open high alerts', urgent, `${full(o.medium || 0)} medium, ${full(o.low || 0)} low`);
+  tile('active', 'Active devices', s.active, 'seen in this range');
+  tile('devices', 'New devices', s.new_devices, 'since alerts began');
+  tile('paths', 'New internal paths', s.new_paths, 'device, host and port');
+  tile('denies', 'Denied sessions', s.denies, `of ${short(s.sessions + s.denies)} total`, short);
   const quiet = Date.now() / 1000 - s.last_log > s.silent_minutes * 60;
   const dead = Date.now() / 1000 - s.heartbeat > 180;
-  $('#status').textContent = s.last_log ? `Last log ${ago(s.last_log)}. ${short(s.lines)} lines read from ${plural(s.days, 'day')}.` : 'Waiting for the first log lines.';
+  let status = s.last_log ? `Last log ${ago(s.last_log)}. ${short(s.lines)} lines read from ${plural(s.days, 'day')}.` : 'Waiting for the first log lines.';
   const msg = [];
   if (dead) msg.push('The collector is not running or has stalled.');
   else if (!s.caught_up) msg.push('Still importing history. Numbers will keep changing until it catches up.');
@@ -58,18 +88,19 @@ function drawSummary(s) {
   const list = gs => gs.map(g => g.days === 1 ? g.from : `${g.from} to ${g.to}`).join(', ');
   const recent = s.gaps.filter(g => Date.now() - new Date(g.to) < 14 * 864e5), old = s.gaps.filter(g => !recent.includes(g));
   if (recent.length) msg.push(`Logs missing for ${list(recent)}.`);
-  if (old.length) $('#status').textContent += ` Older gaps: ${list(old)}.`;
+  if (old.length) status += ` Older gaps: ${list(old)}.`;
+  setText($('#status'), status);
   if (s.damaged.length) msg.push(`Damaged log files: ${s.damaged.map(d => d.name).join(', ')}.`);
   if (s.bad_lines > s.lines * 0.02) msg.push(`${full(s.bad_lines)} lines could not be read.`);
   $('#banner').hidden = !msg.length;
-  $('#banner').textContent = msg.join(' ');
+  setText($('#banner'), msg.join(' '));
 }
 
 const detailText = d => Object.entries(d).map(([k, v]) => `${k.replaceAll('_', ' ')}: ${v === true ? 'yes' : Array.isArray(v) ? v.join(', ') : v}`).join(' · ');
 
 function drawEvents(list) {
   const closed = $('#state').value === 'closed';
-  const act = (e, action) => async ev => { ev.target.disabled = true; await api('/api/events/act', {ids: [e.id], action}); load(); };
+  const act = (e, action) => async ev => { ev.target.disabled = true; await api('/api/events/act', {ids: [e.id], action}); load(true); };
   $('#events').replaceChildren(...(list.length ? list.map(e => el('li', {},
     el('span', {class: 'sev ' + e.severity}, e.severity),
     el('div', {}, el('div', {class: 't'}, e.title, e.status === 'investigating' ? el('span', {class: 'tag'}, 'investigating') : null),
@@ -85,27 +116,37 @@ function drawEvents(list) {
 }
 
 // ---- charts: stacked columns, shared hover tooltip, table twin ----
-function niceMax(v) { const p = 10 ** Math.floor(Math.log10(Math.max(v, 1))); return [1, 2, 4, 5, 10].map(m => m * p).find(m => m >= v); }
+function niceMax(v) { const p = 10 ** Math.floor(Math.log10(Math.max(v, 2))); return [1, 2, 4, 5, 10].map(m => m * p).find(m => m >= v); }
 
-function columns(box, data, keys, unit) {
-  const W = Math.max(320, box.clientWidth), H = 220, L = 44, B = 24, T = 8;
+const parseT = t => new Date(t.length > 10 ? t.replace(' ', 'T') : t + 'T00:00').getTime();
+const stepOf = unit => unit === 'hour' ? 3600e3 : 864e5;
+// One slot per bucket from the first to the last time in `span`, null where nothing was recorded.
+function fill(data, span, unit) {
+  const t0 = parseT(span[0].t), step = stepOf(unit), n = Math.round((parseT(span.at(-1).t) - t0) / step) + 1, slots = Array(n).fill(null);
+  for (const d of data) { const i = Math.round((parseT(d.t) - t0) / step); if (i >= 0 && i < n) slots[i] = d; }
+  return slots;
+}
+const paintKey = (node, k, i) => { node.style.setProperty('--k', k.color || `var(--s${i + 1})`); return node; };
+
+function columns(box, data, keys, unit, {fmt: value = full, axis = null, gap: hole = 'No logs', none = 'No data in this range.', span = data, draw = false} = {}) {
+  const W = Math.max(320, box.clientWidth), H = 220, L = axis ? 58 : 44, B = 24, T = 8;
   const asTable = box.dataset.table === '1';
-  const legend = keys.length > 1 ? el('div', {class: 'legend'}, ...keys.map((k, i) => el('span', {class: 'k' + (i + 1)}, k.name))) : null;
-  if (!data.length) { box.replaceChildren(el('p', {class: 'empty'}, 'No data in this range.')); return; }
+  const legend = keys.length > 1 ? el('div', {class: 'legend'}, ...keys.map((k, i) => paintKey(el('span', {}, k.name), k, i))) : null;
+  if (!data.length) { box.replaceChildren(el('p', {class: 'empty'}, none)); return; }
   if (asTable) {
+    const at = box.firstElementChild?.scrollTop || 0;
     box.replaceChildren(el('div', {class: 'tbl'}, el('table', {}, el('tr', {}, el('th', {}, unit === 'hour' ? 'Hour' : 'Day'), ...keys.map(k => el('th', {class: 'n'}, k.name))),
-      ...data.toReversed().map(d => el('tr', {}, el('td', {}, d.t), ...keys.map(k => el('td', {class: 'n'}, full(d[k.id]))))))));
+      ...data.toReversed().map(d => el('tr', {}, el('td', {}, d.t), ...keys.map(k => el('td', {class: 'n'}, value(d[k.id]))))))));
+    box.firstElementChild.scrollTop = at;
     return;
   }
   // Fill missing buckets so an outage shows as a hole rather than closing up.
-  const step = unit === 'hour' ? 3600e3 : 864e5, parse = t => new Date(t.length > 10 ? t.replace(' ', 'T') : t + 'T00:00').getTime();
-  const t0 = parse(data[0].t), n = Math.round((parse(data.at(-1).t) - t0) / step) + 1, slots = Array(n).fill(null);
-  data.forEach(d => { slots[Math.min(n - 1, Math.round((parse(d.t) - t0) / step))] = d; });
+  const step = stepOf(unit), t0 = parseT(span[0].t), slots = fill(data, span, unit), n = slots.length;
   const max = niceMax(Math.max(...data.map(d => keys.reduce((a, k) => a + d[k.id], 0))));
   const pw = W - L, ph = H - B - T, bw = pw / n, gap = bw > 5 ? 2 : bw > 2.5 ? 1 : 0, w = Math.min(24, bw - gap);
   const y = v => T + ph - v / max * ph;
-  const g = svg('svg', {viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: 'img', 'aria-label': keys.map(k => k.name).join(' and ') + ` per ${unit}. Use arrow keys to read values, or switch to the table.`});
-  const lab = max >= 10000 ? short : full;
+  const g = svg('svg', {class: draw && !calm.matches ? 'draw' : '', viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: 'img', 'aria-label': keys.map(k => k.name).join(' and ') + ` per ${unit}. Use arrow keys to read values, or switch to the table.`});
+  const lab = axis || (max >= 10000 ? short : full);
   for (const v of [0, max / 2, max]) {
     g.append(svg('line', {x1: L, x2: W, y1: y(v), y2: y(v), stroke: v ? 'var(--grid)' : 'var(--axis)'}));
     g.append(svg('text', {x: L - 8, y: y(v) + 4, 'text-anchor': 'end'}, lab(v)));
@@ -119,21 +160,23 @@ function columns(box, data, keys, unit) {
   g.append(hl);
   slots.forEach((d, i) => {
     if (!d) return;
+    const col = svg('g', {class: 'col'}); col.style.animationDelay = Math.round(i / n * 400) + 'ms';
     let base = T + ph; const x = L + i * bw + (bw - w) / 2;
     const live = keys.map((k, j) => [d[k.id], j]).filter(p => p[0] > 0);
     live.forEach(([v, j], pos) => {
       let h = v / max * ph; const top = pos === live.length - 1;
       const inner = top ? h : Math.max(0.5, h - (h > 3 ? 2 : 0)), r = top ? Math.min(4, w / 2, inner) : 0, yt = base - inner;
-      g.append(svg('path', {fill: `var(--s${j + 1})`, d: `M${x},${base}V${yt + r}Q${x},${yt} ${x + r},${yt}H${x + w - r}Q${x + w},${yt} ${x + w},${yt + r}V${base}Z`}));
+      col.append(svg('path', {fill: keys[j].color || `var(--s${j + 1})`, d: `M${x},${base}V${yt + r}Q${x},${yt} ${x + r},${yt}H${x + w - r}Q${x + w},${yt} ${x + w},${yt + r}V${base}Z`}));
       base -= h;
     });
+    g.append(col);
   });
   let cur = -1;
   const show = (i, px, py) => {
     cur = Math.max(0, Math.min(n - 1, i)); const d = slots[cur], tip = $('#tip');
     hl.setAttribute('x', L + cur * bw); hl.setAttribute('visibility', 'visible');
     const label = new Date(t0 + cur * step).toLocaleString([], unit === 'hour' ? {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric'} : {weekday: 'short', month: 'short', day: 'numeric'});
-    tip.replaceChildren(el('div', {}, label), ...(d ? keys.map((k, j) => el('div', keys.length > 1 ? {class: 'legend k' + (j + 1)} : {}, el('span', {}, el('b', {}, full(d[k.id])), k.name.toLowerCase()))) : [el('div', {}, 'No logs')]));
+    tip.replaceChildren(el('div', {}, label), ...(d ? keys.map((k, j) => paintKey(el('div', keys.length > 1 ? {class: 'legend'} : {}, el('span', {}, el('b', {}, value(d[k.id])), k.name.toLowerCase())), k, j)) : [el('div', {}, hole)]));
     tip.hidden = false;
     const r = tip.getBoundingClientRect();
     tip.style.left = Math.min(innerWidth - r.width - 8, px + 14) + 'px'; tip.style.top = Math.max(8, py - r.height - 10) + 'px';
@@ -149,10 +192,45 @@ function columns(box, data, keys, unit) {
 }
 
 let last = null;
-function drawCharts(s) {
-  last = s || last; if (!last) return;
-  columns($('#c1'), last.points, [{id: 'sessions', name: 'Sessions'}], last.unit);
-  columns($('#c2'), last.points, [{id: 'internal_denies', name: 'From your devices'}, {id: 'internet_denies', name: 'From the internet'}], last.unit);
+const CHARTS = {
+  c1: (s, o) => columns($('#c1'), s.points, [{id: 'sessions', name: 'Sessions'}], s.unit, o),
+  c2: (s, o) => columns($('#c2'), s.points, [{id: 'internal_denies', name: 'From your devices'}, {id: 'internet_denies', name: 'From the internet'}], s.unit, o),
+  c3: (s, o) => columns($('#c3'), s.uploads, [{id: 'sent', name: 'Sent'}], 'day', {...o, fmt: bytes, axis: bytes, none: 'Nothing sent in this range.'}),
+  c4: (s, o) => columns($('#c4'), s.alerts, [{id: 'high', name: 'High', color: 'var(--high)'}, {id: 'medium', name: 'Medium', color: 'var(--medium)'},
+    {id: 'low', name: 'Low', color: 'var(--low)'}], s.unit, {...o, span: s.points.length ? s.points : s.alerts, gap: 'No alerts', none: 'No alerts in this range.'}),
+};
+function drawSparks(s, draw) {
+  if (!s.points.length) return;
+  const line = (id, data, value) => { const box = tiles[id].spark; box.replaceChildren(spark(fill(data, s.points, s.unit).map(d => d ? value(d) : 0), Math.max(60, box.clientWidth), 32, draw)); };
+  line('high', s.alerts, d => d.high); line('active', s.points, d => d.active); line('devices', s.devices, d => d.n);
+  line('paths', s.paths, d => d.n); line('denies', s.points, d => d.internal_denies + d.internet_denies);
+}
+function drawCharts() { if (last) { drawSparks(last); for (const id in CHARTS) CHARTS[id](last, {}); } }
+
+const deviceLink = (id, name) => el('button', {class: 'link', onclick: () => openDevice(id)}, name);
+const headRow = (text, numbers = [], tail = []) => el('tr', {}, ...text.map(h => el('th', {}, h)), ...numbers.map(h => el('th', {class: 'n'}, h)), ...tail.map(h => el('th', {}, h)));
+const num = v => el('td', {class: 'n'}, v);
+
+function drawRisky(list) {
+  const act = (id, action) => async ev => { ev.target.disabled = true; await api('/api/review', {ids: [id], action}); load(true); };
+  const tag = {learned: 'before alerts', known: 'approved', flagged: 'flagged', new: 'new'};
+  $('#risky').replaceChildren(...(list.length ? [headRow(['From', 'To', 'Port'], ['Sessions', 'Blocked', 'Sent'], ['Last seen', 'Status', '']),
+    ...list.map(f => el('tr', {}, el('td', {}, deviceLink(f.device_id, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label, f.app && f.app.toUpperCase() !== f.port_label.toUpperCase() ? ` (${f.app})` : ''),
+      num(full(f.n)), num(full(f.nd)), num(bytes(f.sent)), el('td', {}, ago(f.last_seen)), el('td', {}, tag[f.status] || f.status),
+      el('td', {}, ...(f.status === 'learned' ? [el('button', {onclick: act(f.id, 'approve')}, 'Approve'), ' ', el('button', {onclick: act(f.id, 'flag')}, 'Flag')] : []))))]
+    : [el('tr', {}, el('td', {class: 'empty'}, 'None in this range.'))]));
+}
+
+function drawExposed(list) {
+  $('#exposed').replaceChildren(...(list.length ? [headRow(['Host', 'Port'], ['Sessions'], ['First seen', 'Last seen']),
+    ...list.map(f => el('tr', {}, el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions)), el('td', {}, day(f.first_seen)), el('td', {}, ago(f.last_seen))))]
+    : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing has been reached from the internet.'))]));
+}
+
+function drawUploads(u, draw) {
+  $('#uploads').replaceChildren(...(u.top.length ? [headRow(['Device', 'Trend'], ['Sent', 'Share']),
+    ...u.top.map(d => el('tr', {}, el('td', {}, deviceLink(d.id, d.device)), el('td', {class: 'spark'}, spark(d.days, 120, 24, draw)), num(bytes(d.sent)), num(Math.round(d.sent / u.total * 100) + '%')))]
+    : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing sent in this range.'))]));
 }
 
 const nameOf = d => d.label || d.name || d.ip || d.key;
@@ -169,7 +247,7 @@ function drawDevices() {
 }
 
 function drawReview(list) {
-  const act = (ids, action) => async () => { await api('/api/review', {ids, action}); load(); };
+  const act = (ids, action) => async () => { await api('/api/review', {ids, action}); load(true); };
   $('#review').replaceChildren(...(list.length ? [
     el('tr', {}, ...['From', 'To', 'Port', 'Last seen'].map(h => el('th', {}, h)), el('th', {class: 'n'}, 'Days seen'), el('th', {class: 'n'}, 'Sessions'), el('th', {})),
     ...list.map(f => el('tr', {}, el('td', {}, el('button', {class: 'link', onclick: () => openDevice(f.device_id)}, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), el('td', {}, day(f.last_seen)),
@@ -181,7 +259,7 @@ function drawReview(list) {
 function drawMutes(list) {
   $('#mutecard').hidden = !list.length;
   $('#mutes').replaceChildren(...list.map(m => el('li', {}, `${m.device}: ${m.kind.replaceAll('_', ' ')} `,
-    el('button', {class: 'link', onclick: async () => { await api('/api/mutes/remove', {kind: m.kind, device_id: m.device_id}); load(); }}, 'Unmute'))));
+    el('button', {class: 'link', onclick: async () => { await api('/api/mutes/remove', {kind: m.kind, device_id: m.device_id}); load(true); }}, 'Unmute'))));
 }
 
 async function openDevice(id) {
@@ -194,7 +272,7 @@ async function openDevice(id) {
   const facts = {IP: d.ip, MAC: d.mac, Reported: d.name, System: d.os, Type: d.vendor, Interface: d.intf, 'First seen': d.first_seen ? day(d.first_seen) : null, 'Last seen': d.last_seen ? when(d.last_seen) : null};
   const by = s => flows.filter(f => f.scope === s);
   box.replaceChildren(el('div', {class: 'head'}, el('h2', {}, nameOf(d)), el('button', {onclick: () => box.close()}, 'Close')),
-    d.key === 'internet' ? '' : el('div', {class: 'tools'}, input, el('button', {onclick: async () => { await api('/api/devices/' + id, {label: input.value}); box.close(); load(); }}, 'Save name')),
+    d.key === 'internet' ? '' : el('div', {class: 'tools'}, input, el('button', {onclick: async () => { await api('/api/devices/' + id, {label: input.value}); box.close(); load(true); }}, 'Save name')),
     el('dl', {class: 'facts'}, ...Object.entries(facts).filter(e => e[1]).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
     ...table('Reached from the internet', by('inbound'), ['Host', 'Port']),
     ...table('Internal destinations', by('internal'), ['Host', 'Port']),
@@ -203,22 +281,67 @@ async function openDevice(id) {
   if (!box.open) box.showModal();
 }
 
-async function load() {
-  $('main').classList.add('busy');
+// Redraw a section only when its data changed (or the minute, where it says "5 min ago"), and never under someone's pointer:
+// rows that shift just before a click would approve or mute the wrong thing.
+const drawn = {}, AGES = ['#devices', '#risky', '#exposed'];
+let lastInput = 0;
+for (const t of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(t, () => { lastInput = Date.now(); }, {passive: true, capture: true});
+function paint(id, data, force, draw) {
+  const box = $(id), sig = JSON.stringify(data) + (AGES.includes(id) ? Math.floor(Date.now() / 60000) : '');
+  if (!force && (drawn[id] === sig || (Date.now() - lastInput < 8000 && (box.matches(':hover') || box.contains(document.activeElement))))) return;
+  drawn[id] = sig;
+  draw(data);
+}
+
+const EVERY = 20000;
+let run = 0, timer = 0, updated = 0, failed = false;
+// force: the user asked, so redraw everything. draw: also play the drawing animation.
+async function load(force = false, draw = false) {
+  const mine = ++run, began = Date.now(), dim = draw && updated ? setTimeout(() => $('main').classList.add('busy'), 200) : 0;
+  clearTimeout(timer);
   try {
-    const [s, se, ev, dv, rv, mu] = await Promise.all([api('/api/summary'), api('/api/series'),
+    const [s, se, sec, ev, dv, rv, mu] = await Promise.all([api('/api/summary'), api('/api/series'), api('/api/security'),
       api(`/api/events?status=${$('#state').value}&min=${$('#min').value}`), api('/api/devices'), api('/api/review'), api('/api/mutes')]);
-    drawSummary(s); drawCharts(se); drawEvents(ev); devs = dv; drawDevices(); drawReview(rv); drawMutes(mu);
-  } catch (e) { $('#banner').hidden = false; $('#banner').textContent = `Could not refresh: ${e.message}`; }
-  $('main').classList.remove('busy');
+    if (mine !== run) return;                       // a newer request has taken over
+    drawSummary(s);
+    last = {...se, uploads: sec.uploads.days};
+    drawSparks(last, draw);
+    for (const id in CHARTS) paint('#' + id, last, force, () => CHARTS[id](last, {draw}));
+    paint('#events', ev, force, drawEvents);
+    paint('#risky', sec.risky, force, drawRisky);
+    paint('#exposed', sec.exposed, force, drawExposed);
+    paint('#uploads', sec.uploads, force, u => drawUploads(u, draw));
+    paint('#devices', dv, force, d => { devs = d; drawDevices(); });
+    paint('#review', rv, force, drawReview);
+    paint('#mutes', mu, force, drawMutes);
+    updated = Date.now(); failed = false;
+  } catch (e) {
+    if (mine !== run) return;
+    failed = true; $('#banner').hidden = false; setText($('#banner'), `Could not refresh: ${e.message}`);
+  } finally {
+    clearTimeout(dim);
+    if (mine === run) {
+      $('main').classList.remove('busy');
+      showAge();
+      // Back off when the server is slow, so an open tab never takes more than about a tenth of its time.
+      timer = setTimeout(() => { if (!document.hidden) load(); }, Math.max(EVERY, (Date.now() - began) * 10));
+    }
+  }
+}
+function showAge() {
+  const s = Math.round((Date.now() - updated) / 1000);
+  $('#live').className = failed ? 'bad' : updated ? 'ok' : '';
+  setText($('#live'), !updated ? (failed ? 'Offline' : 'Loading') : s < 3 ? 'Updated just now' : s < 90 ? `Updated ${s} s ago` : `Updated ${Math.round(s / 60)} min ago`);
 }
 
 $('#range').addEventListener('click', e => { if (!e.target.dataset.v) return; range = e.target.dataset.v;
-  for (const b of $('#range').children) b.setAttribute('aria-pressed', b === e.target); load(); });
-for (const id of ['#min', '#state']) $(id).addEventListener('change', load);
+  for (const b of $('#range').children) b.setAttribute('aria-pressed', b === e.target); load(true, true); });
+for (const id of ['#min', '#state']) $(id).addEventListener('change', () => load(true));
 $('#find').addEventListener('input', drawDevices);
 $('#signout').addEventListener('click', async () => { await api('/api/logout', {}); location.replace('/login'); });
 document.querySelectorAll('[data-table]').forEach(b => b.addEventListener('click', () => { const c = $('#' + b.dataset.table);
   c.dataset.table = c.dataset.table === '1' ? '' : '1'; b.textContent = c.dataset.table ? 'Chart' : 'Table'; drawCharts(); }));
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => drawCharts(), 150); });
-load(); setInterval(() => { if (!document.hidden && !$('#drawer').open) load(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - updated > 5000) load(); });
+setInterval(showAge, 1000);
+load(true, true);

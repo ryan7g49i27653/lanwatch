@@ -8,18 +8,17 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
+<header><div class="bar">
   <h1>lanwatch</h1>
-  <p id="status" role="status">Loading</p>
-  <button class="link" id="signout">Sign out</button>
-</header>
-<nav class="filters" aria-label="Filters">
+  <span id="live">Loading</span>
   <div class="seg" id="range" role="group" aria-label="Time range">
     <button data-v="24h">24 hours</button><button data-v="7d" aria-pressed="true">7 days</button>
     <button data-v="30d">30 days</button><button data-v="90d">90 days</button>
   </div>
-</nav>
+  <button class="link" id="signout">Sign out</button>
+</div></header>
 <main>
+  <p id="status" role="status"></p>
   <p id="banner" class="banner" hidden></p>
   <section class="tiles" id="tiles" aria-label="Summary"></section>
 
@@ -38,6 +37,25 @@
       <div class="chart" id="c1"></div></section>
     <section class="card"><div class="head"><h2>Denied sessions</h2><button class="link" data-table="c2">Table</button></div>
       <div class="chart" id="c2"></div></section>
+    <section class="card"><div class="head"><h2>Sent to the internet</h2><button class="link" data-table="c3">Table</button></div>
+      <div class="chart" id="c3"></div></section>
+    <section class="card"><div class="head"><h2>Alerts raised</h2><button class="link" data-table="c4">Table</button></div>
+      <div class="chart" id="c4"></div></section>
+  </div>
+
+  <section class="card">
+    <div class="head"><h2>Risky outbound connections</h2></div>
+    <p class="note">SSH, SMB, RDP, database and similar ports from your devices to the internet, including anything learned before alerts began.</p>
+    <div class="scroll"><table id="risky"></table></div>
+  </section>
+
+  <div class="two">
+    <section class="card"><div class="head"><h2>Reachable from the internet</h2></div>
+      <p class="note">Every host and port that has accepted a session from outside, from any date.</p>
+      <div class="scroll"><table id="exposed"></table></div></section>
+    <section class="card"><div class="head"><h2>Top uploaders</h2></div>
+      <p class="note">Whole days, to the internet only. Copies between your own devices don't count.</p>
+      <div class="scroll"><table id="uploads"></table></div></section>
   </div>
 
   <section class="card">

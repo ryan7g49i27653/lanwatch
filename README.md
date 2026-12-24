@@ -31,6 +31,15 @@ the remaining days are replayed with alerts on. To start over, or after changing
 
 History can contain something bad. **Baseline review** on the dashboard lists learned paths that deserve a look.
 
+## What the dashboard shows
+
+It updates itself about every 20 seconds while the tab is visible. Besides alerts, devices and traffic over time:
+
+- **Risky outbound connections:** SSH, SMB, RDP, database and similar ports from your devices to the internet. This
+  includes what was learned from history, which never alerts. Flag one to turn it into an alert.
+- **Reachable from the internet:** every host and port that has accepted a session from outside.
+- **Top uploaders:** bytes sent to the internet per device and day. A session counts when it closes.
+
 ## What raises an alert
 
 | Alert | Severity | Trigger |
