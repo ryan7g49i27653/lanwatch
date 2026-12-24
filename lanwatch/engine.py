@@ -86,6 +86,51 @@ class Engine:
              for d in (self.dev_by_id[i] for i in self.ddirty)])
         self.reset_pending()
 
+    # -- retention --------------------------------------------------------
+    def prune(self, now):
+        """Forget idle devices, paths and old events. Returns how many of each.
+
+        Forgetting can only repeat an alert, never hide one. Anything a person has decided on (approved, named,
+        muted) or still has to look at stays. The highest id in each table also stays: SQLite would hand it out
+        again, and the new row's alert would be swallowed by the old one's dedupe key.
+        """
+        keep, forget = now - C.KEEP_DAYS * 86400, now - C.FORGET_DAYS * 86400
+        needs_eyes = "(status='investigating' OR (status='open' AND severity>1))"
+        self.write_pending()            # opens the transaction
+        devs = [r[0] for r in self.db.execute(
+            "SELECT id,key,mac,last_seen FROM devices WHERE key!='internet' AND status!='known' AND label IS NULL "
+            "AND last_seen<? AND id<(SELECT max(id) FROM devices) AND id NOT IN (SELECT device_id FROM mutes) "
+            "AND id NOT IN (SELECT device_id FROM flows WHERE status='known') "
+            f"AND id NOT IN (SELECT device_id FROM events WHERE device_id IS NOT NULL AND {needs_eyes})",
+            (max(keep, forget),)) if r[3] < (forget if self.throwaway(r[1], r[2]) else keep)]
+        ids = json.dumps(devs)
+        flows = [r[0] for r in self.db.execute(
+            "SELECT id FROM flows WHERE id<(SELECT max(id) FROM flows) AND (device_id IN (SELECT value FROM json_each(?)) "
+            "OR (status!='known' AND (last_seen<? OR (last_seen<? AND scope!='inbound' AND sessions=0 AND allowed=0)) "
+            f"AND id NOT IN (SELECT flow_id FROM events WHERE flow_id IS NOT NULL AND {needs_eyes})))",
+            (ids, keep, forget))]
+        fids = json.dumps(flows)
+        old = self.db.execute(
+            "DELETE FROM events WHERE id<(SELECT max(id) FROM events) AND (device_id IN (SELECT value FROM json_each(?)) "
+            f"OR (last_ts<? AND NOT {needs_eyes}))", (ids, keep)).rowcount
+        self.db.execute("DELETE FROM flow_daily WHERE flow_id IN (SELECT value FROM json_each(?))", (fids,))
+        self.db.execute("DELETE FROM flows WHERE id IN (SELECT value FROM json_each(?))", (fids,))
+        self.db.execute("DELETE FROM hourly WHERE device_id IN (SELECT value FROM json_each(?))", (ids,))
+        self.db.execute("DELETE FROM devices WHERE id IN (SELECT value FROM json_each(?))", (ids,))
+        self.db.execute("COMMIT")
+        gone, fgone = set(devs), set(flows)
+        for i in gone:
+            del self.dev[self.dev_by_id.pop(i)["key"]]
+        self.flow = {k: v for k, v in self.flow.items() if v[0] not in fgone}
+        # Address ownership is only trusted for a day, so older entries are dead weight.
+        self.ip_owner = {ip: o for ip, o in self.ip_owner.items() if o[0] not in gone and o[1] > now - 2 * 86400}
+        return len(devs), len(flows), old
+
+    @staticmethod
+    def throwaway(key, mac):
+        """Identities that change by themselves: randomized MACs, and IPv6 addresses seen without a MAC."""
+        return is_private_mac(mac) if mac else key.count(":") > 1
+
     # -- identity ---------------------------------------------------------
     def device(self, f, ts):
         ip, mac = f["srcip"], f.get("srcmac", "").lower()

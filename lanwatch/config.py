@@ -25,7 +25,8 @@ FLOOR_SESSIONS = _int("FLOOR_SESSIONS", 1000)
 FLOOR_SENT_MB = _int("FLOOR_SENT_MB", 500)
 DORMANT_DAYS = _int("DORMANT_DAYS", 60)
 SILENT_MINUTES = _int("SILENT_MINUTES", 15)
-KEEP_DAYS = _int("KEEP_DAYS", 730)              # rollup retention
+KEEP_DAYS = _int("KEEP_DAYS", 730)              # rollups, closed events, idle devices and paths
+FORGET_DAYS = _int("FORGET_DAYS", 90)           # idle throwaway devices and never-allowed paths
 
 DECOY_IPS = {x.strip() for x in os.environ.get("DECOY_IPS", "").split(",") if x.strip()}
 

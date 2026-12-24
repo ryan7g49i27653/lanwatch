@@ -64,6 +64,16 @@ Hostnames in the payload come from devices on the network. Treat them as untrust
 ## Tuning
 
 Optional `.env` values: `SWEEP_HOSTS`, `SCAN_PORTS`, `OUTBOUND_SCAN_HOSTS`, `FLOOR_DENIES`, `FLOOR_SESSIONS`,
-`FLOOR_SENT_MB`, `DORMANT_DAYS`, `SILENT_MINUTES`, `KEEP_DAYS`.
+`FLOOR_SENT_MB`, `DORMANT_DAYS`, `SILENT_MINUTES`, `KEEP_DAYS`, `FORGET_DAYS`.
+
+## What it forgets
+
+Once a day it clears out what has gone idle, measured from the last log line:
+
+- After `FORGET_DAYS` (90): devices with a randomized MAC or only an IPv6 address, and paths that were only ever denied.
+- After `KEEP_DAYS` (730): traffic history, closed and low alerts, and any other idle device or path.
+
+Whatever you approved, named, muted or haven't reviewed yet stays. If something forgotten comes back, it alerts
+as new. The database file stops growing rather than shrinking, because SQLite reuses the freed space.
 
 Tests: `pip install flask waitress pytest && python -m pytest tests`. All test data is synthetic.

@@ -115,10 +115,16 @@ def notify(db):
         db.execute("UPDATE events SET notified=1 WHERE id=?", (r[0],))
 
 
-def housekeeping(db):
+def housekeeping(db, eng):
     cut = int(time.time()) - C.KEEP_DAYS * 86400
     db.execute("DELETE FROM hourly WHERE hour<?", (cut,))
     db.execute("DELETE FROM flow_daily WHERE day<?", (local_day(cut),))
+    # Measured from the last log line, so a long outage does not make everything look idle.
+    last_ts = int(get_meta(db, "last_log_ts", 0))
+    if last_ts:
+        nd, nf, ne = eng.prune(last_ts)
+        if nd or nf or ne:
+            log(f"Forgot {nd:,} idle devices, {nf:,} idle paths and {ne:,} old events")
 
 
 def main():
@@ -181,14 +187,16 @@ def main():
         set_meta(db, "heartbeat", int(now))
         if now - last_new > C.SILENT_MINUTES * 60:
             last_ts = int(get_meta(db, "last_log_ts", 0))
-            eng.emit("source_silent", "high", int(now), None, None, str(last_ts),
-                     f"No firewall logs for {C.SILENT_MINUTES}+ minutes",
-                     {"last_log": time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))})
+            # One alert per outage, even across restarts. This runs every few seconds.
+            if not db.execute("SELECT 1 FROM events WHERE dedupe=?", (f"source_silent:{last_ts}",)).fetchone():
+                eng.emit("source_silent", "high", int(now), None, None, str(last_ts),
+                         f"No firewall logs for {C.SILENT_MINUTES}+ minutes",
+                         {"last_log": time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))})
             if db.in_transaction:
                 db.execute("COMMIT")
         notify(db)
-        if now - last_clean > 86400:
-            housekeeping(db)
+        if running and now - last_clean > 86400:
+            housekeeping(db, eng)
             last_clean = now
         for _ in range(5):
             if running:

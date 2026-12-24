@@ -212,6 +212,8 @@ def test_silence_alert_and_webhook(tmp_path):
     p.terminate()
     p.wait(20)
     assert [(a, b["kind"]) for a, b in got] == [("Bearer t0k", "source_silent")]    # once, and no replayed history
+    run(tmp_path, env={"SILENT_MINUTES": "0"})                                      # still the same outage
+    assert q(tmp_path, "SELECT hits FROM events WHERE kind='source_silent'") == [(1,)]
 
 
 def test_days_seen_uses_local_days(world):
@@ -363,3 +365,96 @@ def test_read_error_is_retried_without_loss(tmp_path, monkeypatch, suffix, fail_
         assert read() == (fail_at - 1, fail_at - 1, 0, 1)
     assert read() == (101 - fail_at, 100, 1, 0)
     assert read() == (0, 100, 1, 0)
+
+
+def seen(net, days_ago, mac, port=443, action="close", dst="17.1.1.1", ip="10.10.10.99"):
+    ln = make_logs.line(T0 - days_ago * 86400, 1, (mac, ip, "", ""), dst, port, action, role=("lan", "lan"))
+    assert net.eng.process(parse_line(ln))
+    return net.eng.dev[mac or "ip:" + ip]["id"]
+
+
+def test_prune_devices(tmp_path):
+    net = Net(tmp_path)
+    x = net.db.execute
+    old_random, named, approved, muted, flagged, path_ok = (seen(net, 100, f"d2:00:00:00:00:0{i}") for i in range(6))
+    recent, real = seen(net, 80, "d2:00:00:00:00:10"), seen(net, 100, "d8:00:00:00:00:01")
+    v6, ancient = seen(net, 100, "", ip="fd00::9"), seen(net, 800, "d8:00:00:00:00:02")
+    last = seen(net, 100, "d2:00:00:00:00:11")
+    net.eng.write_pending()
+    x("UPDATE devices SET label='Phone' WHERE id=?", (named,))
+    x("UPDATE devices SET status='known' WHERE id=?", (approved,))
+    x("INSERT INTO mutes VALUES('new_device',?,0)", (muted,))
+    x("UPDATE events SET status='investigating' WHERE device_id=?", (flagged,))
+    x("UPDATE flows SET status='known' WHERE device_id=?", (path_ok,))
+    x("UPDATE events SET status='approved' WHERE device_id IN (?,?)", (ancient, v6))
+    x("COMMIT")
+    net.eng.internet()
+    seen(net, 100, "d2:00:00:00:00:12")                             # now holds the highest id
+    net.eng.prune(T0)
+    left = {r[0] for r in x("SELECT id FROM devices")}
+    assert not left & {old_random, v6, ancient, last}
+    assert {named, approved, muted, flagged, path_ok, recent, real, net.eng.dev["internet"]["id"]} <= left
+    for table in ("flows", "hourly", "events"):
+        assert {r[0] for r in x(f"SELECT device_id FROM {table} WHERE device_id IS NOT NULL")} <= left
+    assert x("SELECT count(*) FROM flow_daily WHERE flow_id NOT IN (SELECT id FROM flows)").fetchone()[0] == 0
+    # Memory matches the database, and a forgotten device is new again.
+    assert set(net.eng.dev_by_id) == left == {d["id"] for d in net.eng.dev.values()}
+    assert {v[0] for v in net.eng.flow.values()} == {r[0] for r in x("SELECT id FROM flows")}
+    again = seen(net, 0, "d2:00:00:00:00:00")
+    assert x("SELECT kind,hits FROM events WHERE device_id=?", (again,)).fetchall()[0][:] == ("new_device", 1)
+
+
+def test_prune_clears_a_port_scan_but_not_working_paths(tmp_path):
+    net = Net(tmp_path, learn=T0 - 150 * 86400)
+    seen(net, 160, "d8:00:00:00:00:01", 445, dst=NAS)               # allowed, idle: remembered
+    seen(net, 160, "d8:00:00:00:00:01", 22, "deny", dst=NAS)        # only ever denied: forgotten
+    for p in range(1000, 3000):
+        seen(net, 100, "d8:00:00:00:00:01", p, "deny", dst=NAS)
+    seen(net, 10, "d8:00:00:00:00:01", 23, "deny", dst=NAS)
+    _, flows, _ = net.eng.prune(T0)
+    assert flows == 2001
+    assert {r[0] for r in net.db.execute("SELECT port FROM flows WHERE dst=?", (NAS,))} == {445, 23}
+    # Forgetting repeats alerts rather than hiding them.
+    seen(net, 0, "d8:00:00:00:00:01", 445, dst=NAS)
+    seen(net, 0, "d8:00:00:00:00:01", 22, dst=NAS)
+    assert [r[0] for r in net.db.execute(
+        "SELECT f.port FROM events e JOIN flows f ON f.id=e.flow_id WHERE e.kind='new_internal' AND e.ts=? ", (T0,))] == [22]
+
+
+def test_prune_never_reuses_an_id(tmp_path):
+    net = Net(tmp_path)
+    dev = seen(net, 100, "d2:00:00:00:00:01", 22, "deny", dst=NAS)
+    net.eng.write_pending()
+    net.db.execute("UPDATE events SET status='approved'")
+    net.db.execute("COMMIT")
+    for _ in range(3):
+        net.eng.prune(T0)
+    net.restart()
+    new = seen(net, 0, "d2:00:00:00:00:02", 22, dst=NAS)
+    assert new > dev
+    assert sorted(r[0] for r in net.db.execute(
+        "SELECT kind FROM events WHERE device_id=? AND status='open' AND hits=1", (new,))) == ["new_device", "new_internal"]
+
+
+def test_prune_old_events_keeps_unreviewed(tmp_path):
+    net = Net(tmp_path)
+    x = net.db.execute
+    x("DELETE FROM events")
+    rows = [("a", 800, 3, "approved"), ("b", 800, 1, "open"), ("c", 800, 2, "folded"), ("d", 800, 2, "open"),
+            ("e", 800, 1, "investigating"), ("f", 700, 1, "approved"), ("g", 1, 1, "open")]
+    for k, age, sev, status in rows:
+        x("INSERT INTO events(dedupe,ts,last_ts,kind,severity,title,status) VALUES(?,?,?,'k',?,'t',?)",
+          (k, T0 - age * 86400, T0 - age * 86400, sev, status))
+    assert net.eng.prune(T0)[2] == 3
+    assert [r[0] for r in x("SELECT dedupe FROM events ORDER BY id")] == ["d", "e", "f", "g"]
+
+
+def test_housekeeping_ignores_an_outage(tmp_path):
+    net = Net(tmp_path)
+    dev = seen(net, 200, "d2:00:00:00:00:01")
+    seen(net, 200, "d2:00:00:00:00:02")
+    net.eng.write_pending()
+    store.set_meta(net.db, "last_log_ts", T0 - 199 * 86400)         # nothing logged since
+    net.db.execute("COMMIT")
+    collector.housekeeping(net.db, net.eng)
+    assert dev in net.eng.dev_by_id
