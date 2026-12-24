@@ -17,6 +17,8 @@ docker compose up -d && docker compose logs -f collector
 The dashboard is on `http://127.0.0.1:8088`. From another machine:
 `ssh -L 8088:127.0.0.1:8088 <user>@<server>`
 
+Sign in as `admin` with the `WEB_PASSWORD` from `.env`. Set `WEB_USER` to change the username.
+
 To use another port, set `WEB_PORT` in `.env`. With 9090, for example, the dashboard is on
 `http://127.0.0.1:9090` and the tunnel is `ssh -L 8088:127.0.0.1:9090 <user>@<server>`.
 
