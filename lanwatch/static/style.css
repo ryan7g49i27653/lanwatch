@@ -68,3 +68,9 @@ dialog h3{font-size:14px;margin:20px 0 4px}
 .facts dt{color:var(--ink2)}.facts dd{margin:0;overflow-wrap:anywhere}
 .busy{opacity:.55;transition:opacity .15s}
 @media (max-width:640px){#events li{grid-template-columns:1fr}.acts{justify-content:flex-start}button{padding:8px 12px}}
+.signin{min-height:100dvh;place-content:center;grid-template-columns:min(340px,100%);padding-bottom:0}
+.signin form{display:grid;gap:14px;padding:24px}
+.signin label{display:grid;gap:4px;color:var(--ink2)}
+.signin input,.signin button{padding:8px 10px}
+#error{margin:0;color:var(--critical)}#error:empty{display:none}
+#signout{margin-left:auto}

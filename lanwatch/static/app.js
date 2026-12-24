@@ -30,6 +30,7 @@ let range = '7d', devs = [];
 async function api(path, body) {
   const r = await fetch(path + (path.includes('?') ? '&' : '?') + 'range=' + range, body ? {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Lanwatch': '1'}, body: JSON.stringify(body)} : {});
+  if (r.status === 401) location.replace('/login');       // session ended
   if (!r.ok) throw new Error(`${path} returned ${r.status}`);
   return r.json();
 }
@@ -216,6 +217,7 @@ $('#range').addEventListener('click', e => { if (!e.target.dataset.v) return; ra
   for (const b of $('#range').children) b.setAttribute('aria-pressed', b === e.target); load(); });
 for (const id of ['#min', '#state']) $(id).addEventListener('change', load);
 $('#find').addEventListener('input', drawDevices);
+$('#signout').addEventListener('click', async () => { await api('/api/logout', {}); location.replace('/login'); });
 document.querySelectorAll('[data-table]').forEach(b => b.addEventListener('click', () => { const c = $('#' + b.dataset.table);
   c.dataset.table = c.dataset.table === '1' ? '' : '1'; b.textContent = c.dataset.table ? 'Chart' : 'Table'; drawCharts(); }));
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => drawCharts(), 150); });

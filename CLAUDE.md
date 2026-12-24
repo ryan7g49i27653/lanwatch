@@ -25,7 +25,8 @@ Passive network anomaly tracking for a home network. Reads FortiGate syslog file
 - **Detection never depends on n8n or an AI model.** Those only receive alerts. An AI step gets no tools or actions.
 - **The log collector stays unprivileged:** no network, no capabilities, read-only logs, non-root. Packet capture
   belongs in a separate service.
-- State-changing requests need the `X-Lanwatch` header (CSRF guard). Everything but `/healthz` needs auth.
+- State-changing requests need the `X-Lanwatch` header (CSRF guard). Everything needs a session cookie except
+  `/healthz` and the sign-in page (`PUBLIC` in `web.py`).
 - Target is a 2014 Mac Mini shared with other containers: keep memory low and dependencies few.
 - A new detection needs a planted incident in `make_logs.py` and a test. `test_expected_events_only` must still
   show no extra alerts.

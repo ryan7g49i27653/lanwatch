@@ -18,6 +18,7 @@ The dashboard is on `http://127.0.0.1:8088`. From another machine:
 `ssh -L 8088:127.0.0.1:8088 <user>@<server>`
 
 Sign in as `admin` with the `WEB_PASSWORD` from `.env`. Set `WEB_USER` to change the username.
+A sign-in lasts 7 days. Changing the username or password ends every session.
 
 To use another port, set `WEB_PORT` in `.env`. With 9090, for example, the dashboard is on
 `http://127.0.0.1:9090` and the tunnel is `ssh -L 8088:127.0.0.1:9090 <user>@<server>`.
@@ -58,7 +59,8 @@ A new device's ordinary connections in its first 24 hours don't alert separately
 
 It maps your whole network, so keep it off the Cloudflare Tunnel unless Cloudflare Access is in front.
 For nginx in a container, attach `web` to the proxy's Docker network, remove `ports`, and proxy to
-`http://web:8088` over TLS. Basic auth over plain HTTP exposes the password to the LAN.
+`http://web:8088` over TLS. Signing in over plain HTTP exposes the password to the LAN.
+The app does not limit password guesses, so rate limit `POST /api/login` in Cloudflare or nginx.
 
 ## Future: sending alerts elsewhere
 

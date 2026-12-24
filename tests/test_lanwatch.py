@@ -1,4 +1,3 @@
-import base64
 import gzip
 import importlib
 import os
@@ -153,23 +152,68 @@ def web(world, monkeypatch):
     importlib.reload(config)
     monkeypatch.setattr(w, "C", config)
     c = w.app.test_client()
-    c.h = {"Authorization": "Basic " + base64.b64encode(b"admin:correct-horse-battery").decode()}
+    assert sign_in(c).status_code == 200
     return c
 
 
+def sign_in(c, username="admin", password="correct-horse-battery", **headers):
+    return c.post("/api/login", headers={"X-Lanwatch": "1", **headers}, json={"username": username, "password": password})
+
+
 def test_auth_and_csrf(web):
-    assert web.get("/api/summary").status_code == 401
-    assert web.get("/static/app.js").status_code == 401
-    bad = {"Authorization": "Basic " + base64.b64encode(b"admin:wrong").decode()}
-    assert web.get("/api/summary", headers=bad).status_code == 401
-    r = web.get("/api/summary", headers=web.h)
+    out = web.application.test_client()
+    assert out.get("/").location == "/login" and out.get("/login").status_code == 200
+    for path in ("/api/summary", "/static/app.js", "/static/login.html", "/static/index.html", "/nope"):
+        assert out.get(path).status_code == 401, path
+    assert out.post("/api/events/act", headers={"X-Lanwatch": "1"}, json={"ids": [1], "action": "approve"}).status_code == 401
+    assert out.get("/api/summary", auth=("admin", "correct-horse-battery")).status_code == 401      # basic auth is gone
+    r = web.get("/api/summary")
     assert r.status_code == 200 and r.json["gaps"][0]["days"] == 3
     assert "default-src 'none'" in r.headers["Content-Security-Policy"]
-    assert web.post("/api/events/act", headers=web.h, json={"ids": [1], "action": "approve"}).status_code == 403
+    assert web.post("/api/events/act", json={"ids": [1], "action": "approve"}).status_code == 403
+    assert web.post("/api/login", json={"username": "admin", "password": "correct-horse-battery"}).status_code == 403
+
+
+def test_sign_in_rejects_bad_input(web):
+    out = web.application.test_client()
+    for user, pw in (("admin", "wrong"), ("wrong", "correct-horse-battery"), ("", ""), ("admin' OR 1=1--", "x"), ("\u00e9\ud800", "\ud800")):
+        r = sign_in(out, user, pw)
+        assert r.status_code == 401 and "Set-Cookie" not in r.headers
+    for user, pw in (("admin", None), ("admin", ["x"]), ({"$ne": 1}, "x"), ("admin", "x" * 257)):
+        assert sign_in(out, user, pw).status_code == 400
+    assert out.post("/api/login", headers={"X-Lanwatch": "1"}, data="not json").status_code == 400
+
+
+def test_session_cookie(web, monkeypatch):
+    from lanwatch import web as w
+    out = web.application.test_client()
+    good = sign_in(out).headers["Set-Cookie"]
+    assert "HttpOnly" in good and "SameSite=Lax" in good and "Secure" not in good
+    assert "Secure" in sign_in(out, Origin="https://dash.example").headers["Set-Cookie"]
+    value = good.split("=", 1)[1].split(";")[0]
+    expires, sig = value.split(".")
+
+    def status(v):
+        c = web.application.test_client()
+        c.set_cookie("lanwatch", v)
+        return c.get("/api/summary").status_code
+    assert status(value) == 200
+    for v in ("", ".", "x.y", f"{int(expires) + 1}.{sig}", f"{expires}.{sig[:-1]}", f"{expires}.", f"{expires}.\u00e9", "\u00b2." + sig):
+        assert status(v) == 401, v
+    real = time.time
+    with monkeypatch.context() as m:
+        m.setattr(w.time, "time", lambda: real() + 8 * 86400)
+        assert status(value) == 401                                 # expired
+    with monkeypatch.context() as m:
+        m.setattr(w.C, "WEB_PASSWORD", "a-different-password")
+        assert status(value) == 401                                 # password changed
+    assert web.get("/login").location == "/"
+    assert web.post("/api/logout", headers={"X-Lanwatch": "1"}, json={}).status_code == 200
+    assert web.get("/api/summary").status_code == 401
 
 
 def test_actions(web, world):
-    h = {**web.h, "X-Lanwatch": "1"}
+    h = {"X-Lanwatch": "1"}
     ev = web.get("/api/events?min=low", headers=h).json
     a = next(e for e in ev if e["kind"] == "new_device")
     m = next(e for e in ev if e["kind"] == "deny_spike")

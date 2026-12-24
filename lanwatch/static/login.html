@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in to lanwatch</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="signin">
+  <form class="card" id="login" method="post">
+    <h1>lanwatch</h1>
+    <label>Username <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required autofocus></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <p id="error" role="alert"></p>
+    <button>Sign in</button>
+  </form>
+</main>
+<script src="/static/login.js"></script>
+</body>
+</html>

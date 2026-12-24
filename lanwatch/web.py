@@ -1,10 +1,11 @@
-"""Read-mostly dashboard. HTTP Basic auth on everything except /healthz."""
+"""Read-mostly dashboard. Everything needs a signed session cookie except /healthz and the sign-in page."""
 import hmac
 import json
+import secrets
 import time
 from datetime import timedelta
 
-from flask import Flask, Response, abort, g, jsonify, request
+from flask import Flask, abort, g, jsonify, redirect, request
 
 from . import config as C
 from .collector import day_date
@@ -14,23 +15,45 @@ from .store import connect, get_meta, init
 
 RANGES = {"24h": 24, "7d": 168, "30d": 720, "90d": 2160}
 SEV = {v: k for k, v in C.SEVERITY.items()}
+PUBLIC = {"/login", "/api/login", "/static/login.js", "/static/style.css"}
+COOKIE, SESSION_DAYS = "lanwatch", 7
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+
+
+def session_key():
+    """Random signing key, kept in the database so sign-ins survive a restart."""
+    key = get_meta(db(), "session_key")
+    if not key:
+        db().execute("INSERT OR IGNORE INTO meta VALUES('session_key',?)", (secrets.token_hex(32),))
+        key = get_meta(db(), "session_key")
+    return key.encode()
+
+
+def sign(expires):
+    # Covers the credentials too, so changing either one ends every session.
+    return hmac.new(session_key(), json.dumps([expires, C.WEB_USER, C.WEB_PASSWORD]).encode(), "sha256").hexdigest()
+
+
+def signed_in():
+    expires, _, sig = request.cookies.get(COOKIE, "").partition(".")
+    return bool(sig) and same(sig, sign(expires)) and int(expires) > time.time()
+
+
+def same(a, b):
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
 
 
 @app.before_request
 def guard():
     if request.path == "/healthz":
         return None
-    a = request.authorization
-    ok = a and a.type == "basic" and hmac.compare_digest((a.username or "").encode(), C.WEB_USER.encode()) \
-        & hmac.compare_digest((a.password or "").encode(), C.WEB_PASSWORD.encode())
-    if not ok:
-        return Response("Sign in required", 401, {"WWW-Authenticate": 'Basic realm="lanwatch"'})
     # A custom header can't be sent cross-site without a CORS preflight, which is never granted.
     if request.method not in ("GET", "HEAD") and request.headers.get("X-Lanwatch") != "1":
         abort(403)
-    return None
+    if request.path in PUBLIC or signed_in():
+        return None
+    return redirect("/login") if request.path == "/" else (jsonify(error="Sign in required"), 401)
 
 
 @app.after_request
@@ -40,7 +63,7 @@ def headers(r):
                                             "form-action 'none'; frame-ancestors 'none'")
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
-    if request.path.startswith("/api"):
+    if not request.path.startswith("/static/"):
         r.headers["Cache-Control"] = "no-store"
     return r
 
@@ -72,6 +95,34 @@ def since():
 @app.get("/")
 def index():
     return app.send_static_file("index.html")
+
+
+@app.get("/login")
+def login_page():
+    return redirect("/") if signed_in() else app.send_static_file("login.html")
+
+
+@app.post("/api/login")
+def login():
+    p = payload()
+    user, password = p.get("username"), p.get("password")
+    if not all(isinstance(v, str) and len(v) <= 256 for v in (user, password)):
+        abort(400)
+    if not same(user, C.WEB_USER) & same(password, C.WEB_PASSWORD):
+        return jsonify(error="Wrong username or password"), 401
+    expires = str(int(time.time()) + SESSION_DAYS * 86400)
+    r = jsonify(ok=True)
+    # The browser's Origin says whether it is on HTTPS, whatever proxies sit in between.
+    r.set_cookie(COOKIE, f"{expires}.{sign(expires)}", max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax",
+                 secure=request.headers.get("Origin", "").startswith("https://"))
+    return r
+
+
+@app.post("/api/logout")
+def logout():
+    r = jsonify(ok=True)
+    r.delete_cookie(COOKIE, httponly=True, samesite="Lax")
+    return r
 
 
 @app.get("/healthz")
