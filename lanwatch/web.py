@@ -289,11 +289,15 @@ def act():
 
 @app.get("/api/devices")
 def devices():
-    out = rows("SELECT d.*, coalesce(sum(h.sessions),0) sessions, coalesce(sum(h.denies),0) denies, "
+    # Marks what new_devices counts in the summary, plus anything older that is still waiting for approval.
+    fresh = max(since(), int(get_meta(db(), "learn_until", 0)))
+    out = rows("SELECT d.*, CASE WHEN d.status='new' THEN 'new' WHEN d.status='known' AND d.first_seen>=? THEN 'approved' "
+               "END arrival, coalesce(sum(h.sessions),0) sessions, coalesce(sum(h.denies),0) denies, "
                "coalesce(sum(h.sent),0) sent, coalesce(sum(h.rcvd),0) rcvd, (SELECT count(*) FROM events e WHERE "
                "e.device_id=d.id AND e.severity>1 AND e.status IN('open','investigating')) alerts FROM devices d "
                "LEFT JOIN hourly h ON h.device_id=d.id AND h.hour>=? WHERE d.key!='internet' AND d.last_seen>=? "
-               "GROUP BY d.id ORDER BY alerts DESC, sessions DESC LIMIT 1000", since(), since())
+               "GROUP BY d.id ORDER BY arrival IS NULL, arrival='approved', alerts DESC, sessions DESC LIMIT 1000",
+               fresh, since(), since())
     for d in out:
         d["randomized"] = bool(d["mac"]) and is_private_mac(d["mac"])
     return jsonify(out)

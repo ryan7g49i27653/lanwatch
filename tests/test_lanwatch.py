@@ -528,6 +528,30 @@ def test_new_paths_list_matches_the_card(web, world, span):
         assert sum(f["device"] == "raspberrypi" and f["denies"] == 1 and not f["sessions"] for f in paths) == 40
 
 
+def test_new_devices_are_marked_and_listed_first(tmp_path, web, world, monkeypatch):
+    from lanwatch import web as w
+    src, db = store.connect(f"{world}/data/l.db"), store.connect(f"{tmp_path}/copy.db")
+    src.backup(db)
+    src.close()
+    monkeypatch.setattr(w.C, "DB_PATH", f"{tmp_path}/copy.db")
+    db.execute("UPDATE devices SET status='new' WHERE name='raspberrypi'")
+    db.execute("UPDATE devices SET status='known' WHERE name='iPhone'")
+
+    def marks(span):
+        return [(d["name"], d["arrival"]) for d in web.get(f"/api/devices?range={span}").json]
+    for span in ("7d", "90d"):
+        got = marks(span)
+        assert got[:2] == [("raspberrypi", "new"), ("iPhone", "approved")]
+        assert [m for _, m in got[2:]] == [None] * 12
+        assert web.get(f"/api/summary?range={span}").json["new_devices"] == 2
+    # Once they are older than the range, only the one still waiting for an answer stays marked.
+    now = int(time.time())
+    db.execute("UPDATE devices SET first_seen=?, last_seen=? WHERE name IN('raspberrypi','iPhone')", (now - 10 * 86400, now))
+    db.close()
+    assert marks("7d")[0] == ("raspberrypi", "new") and ("iPhone", None) in marks("7d")
+    assert ("iPhone", "approved") in marks("30d")
+
+
 @pytest.mark.parametrize("span", ["24h", "7d", "90d"])
 def test_uploads_count_internet_traffic_only(web, world, span):
     up = web.get(f"/api/security?range={span}").json["uploads"]

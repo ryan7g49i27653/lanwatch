@@ -74,6 +74,7 @@ td{transition:background .15s}
 tr:hover td{background:var(--wash)}
 .n{text-align:right;font-variant-numeric:tabular-nums}
 .tag{color:var(--ink2);border:1px solid var(--axis);border-radius:4px;padding:0 5px;font-size:12px;margin-left:6px}
+.tag.fresh{color:var(--surface);background:var(--btn);border-color:var(--btn);font-weight:600}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .chart text{fill:var(--ink2);font-size:12px;font-variant-numeric:tabular-nums}
 .chart .tbl{max-height:260px;overflow:auto}

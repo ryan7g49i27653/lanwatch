@@ -60,6 +60,7 @@ database upgrades itself. A change to what gets counted applies from then on; pa
 It updates itself about every 20 seconds while the tab is visible. Click a table header to
 sort by it, and again to reverse. Besides alerts, devices and traffic over time:
 
+- **Devices:** new ones come first, marked "new" until you approve them.
 - **Risky outbound connections:** SSH, SMB, RDP, database and similar ports from your devices to the internet. This
   includes what was learned from history, which never alerts. Flag one to turn it into an alert.
 - **Reachable from the internet:** every host and port that has accepted a session from outside.

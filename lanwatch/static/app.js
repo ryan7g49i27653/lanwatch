@@ -279,12 +279,12 @@ function drawDevices() {
   const q = $('#find').value.trim().toLowerCase();
   const list = devs.filter(d => !q || [d.label, d.name, d.ip, d.mac].some(x => x && x.toLowerCase().includes(q)));
   $('#devices').replaceChildren(
-    el('tr', {}, ...['Device', 'IP', 'MAC', 'Last seen'].map(h => el('th', {}, h)), ...['Alerts', 'Sessions', 'Denied', 'Sent', 'Received'].map(h => el('th', {class: 'n'}, h))),
+    el('tr', {}, ...['Device', 'IP', 'MAC', 'First seen', 'Last seen'].map(h => el('th', {}, h)), ...['Alerts', 'Sessions', 'Denied', 'Sent', 'Received'].map(h => el('th', {class: 'n'}, h))),
     ...(list.length ? list.map(d => el('tr', {},
-      el('td', {key: nameOf(d)}, el('button', {class: 'link', onclick: () => openDevice(d.id)}, nameOf(d)), d.status === 'new' ? el('span', {class: 'tag'}, 'new') : null),
+      el('td', {key: nameOf(d)}, el('button', {class: 'link', onclick: () => openDevice(d.id)}, nameOf(d)), d.arrival === 'new' ? el('span', {class: 'tag fresh'}, 'new') : d.arrival ? el('span', {class: 'tag'}, 'new, approved') : null),
       el('td', {}, d.ip || ''), el('td', {key: macKey(d.mac)}, d.mac || 'unknown', d.randomized ? el('span', {class: 'tag'}, 'randomized') : null),
-      time(d.last_seen, ago), num(full(d.alerts), d.alerts), num(full(d.sessions), d.sessions), num(full(d.denies), d.denies), num(bytes(d.sent), d.sent), num(bytes(d.rcvd), d.rcvd)))
-      : [el('tr', {}, el('td', {colspan: 9, class: 'empty'}, 'No devices match.'))]));
+      time(d.first_seen, day), time(d.last_seen, ago), num(full(d.alerts), d.alerts), num(full(d.sessions), d.sessions), num(full(d.denies), d.denies), num(bytes(d.sent), d.sent), num(bytes(d.rcvd), d.rcvd)))
+      : [el('tr', {}, el('td', {colspan: 10, class: 'empty'}, 'No devices match.'))]));
   sortable($('#devices'), 'devices');
 }
 
