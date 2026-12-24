@@ -34,6 +34,6 @@ services:
     <<: *hardening
     command: web
     mem_limit: 160m
-    environment: {WEBHOOK_TOKEN: ""}
-    ports: ["${WEB_BIND:-127.0.0.1}:8088:8088"]
+    environment: {WEBHOOK_TOKEN: "", WEB_PORT: "8088"}   # fixed inside; .env sets the host port
+    ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8088}:8088"]
     volumes: ["./data:/data"]

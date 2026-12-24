@@ -17,6 +17,9 @@ docker compose up -d && docker compose logs -f collector
 The dashboard is on `http://127.0.0.1:8088`. From another machine:
 `ssh -L 8088:127.0.0.1:8088 <user>@<server>`
 
+To use another port, set `WEB_PORT` in `.env`. With 9090, for example, the dashboard is on
+`http://127.0.0.1:9090` and the tunnel is `ssh -L 8088:127.0.0.1:9090 <user>@<server>`.
+
 ## First run
 
 It reads the last `BACKFILL_DAYS` of history. Everything up to `REPLAY_DAYS` ago is learned silently, then
