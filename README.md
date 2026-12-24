@@ -1,0 +1,68 @@
+# lanwatch
+
+Reads FortiGate syslog files, learns what normal looks like, and shows what is new or out of line.
+It only reads files: no packet capture, nothing inline, no outbound network access.
+
+## Install
+
+```bash
+cd /opt/lanwatch
+cp .env.example .env && chmod 600 .env      # set WEB_PASSWORD and LOG_GID
+sudo install -d -o 10001 -g 10001 data
+docker compose build
+docker compose run --rm collector check     # counts only, no IPs or hostnames
+docker compose up -d && docker compose logs -f collector
+```
+
+The dashboard is on `http://127.0.0.1:8088`. From another machine:
+`ssh -L 8088:127.0.0.1:8088 <user>@<server>`
+
+## First run
+
+It reads the last `BACKFILL_DAYS` of history. Everything up to `REPLAY_DAYS` ago is learned silently, then
+the remaining days are replayed with alerts on. To start over, or after changing either value:
+`docker compose down`, delete `data/lanwatch.db*`, `docker compose up -d`.
+
+History can contain something bad. **Baseline review** on the dashboard lists learned paths that deserve a look.
+
+## What raises an alert
+
+| Alert | Severity | Trigger |
+|---|---|---|
+| Decoy touched | High | Any logged traffic to an address in `DECOY_IPS` |
+| Sweep or port scan | High | 15 internal hosts on one port, 20 ports on one host, or 10 internet hosts on SSH, SMB, RDP and similar, within 10 minutes |
+| Internet reached inside | High | First allowed inbound session to a host and port |
+| First contact | High on admin ports, otherwise medium | Device talks to an internal host and port it never has |
+| IPS or antivirus hit | Medium or high | FortiGate UTM log involving one of your devices |
+| New device | Medium, low if the MAC is randomized | MAC never seen before |
+| Denied, session or upload spike | Medium | Above the floor in `.env`, and the highest for that time of day in 14 days |
+| New outbound | Low, medium on admin ports | New app, port and country for a device |
+| Logs stopped | High | Nothing received for `SILENT_MINUTES` |
+
+A new device's ordinary connections in its first 24 hours don't alert separately.
+
+## Limits
+
+- Traffic between two devices on the same VLAN never crosses the FortiGate, so it isn't here.
+- Policies must log all sessions, and implicit deny logging must be on, or those sessions are invisible.
+- Without `srcmac` in the logs, a device is tracked by IP and can split when its address changes.
+- A log line longer than 64 KB is split and skipped.
+
+## Publishing the dashboard
+
+It maps your whole network, so keep it off the Cloudflare Tunnel unless Cloudflare Access is in front.
+For nginx in a container, attach `web` to the proxy's Docker network, remove `ports`, and proxy to
+`http://web:8088` over TLS. Basic auth over plain HTTP exposes the password to the LAN.
+
+## n8n
+
+Set `WEBHOOK_URL`, `WEBHOOK_TOKEN` and `N8N_NETWORK`, then
+`docker compose -f compose.yaml -f compose.webhook.yaml up -d`. Only live alerts are sent, never replayed ones.
+Hostnames in the payload come from devices on the network. Treat them as untrusted, above all in an AI prompt.
+
+## Tuning
+
+Optional `.env` values: `SWEEP_HOSTS`, `SCAN_PORTS`, `OUTBOUND_SCAN_HOSTS`, `FLOOR_DENIES`, `FLOOR_SESSIONS`,
+`FLOOR_SENT_MB`, `DORMANT_DAYS`, `SILENT_MINUTES`, `KEEP_DAYS`.
+
+Tests: `pip install flask waitress pytest && python -m pytest tests`. All test data is synthetic.

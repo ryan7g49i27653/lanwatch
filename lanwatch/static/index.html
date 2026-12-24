@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lanwatch</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>lanwatch</h1>
+  <p id="status" role="status">Loading</p>
+</header>
+<nav class="filters" aria-label="Filters">
+  <div class="seg" id="range" role="group" aria-label="Time range">
+    <button data-v="24h">24 hours</button><button data-v="7d" aria-pressed="true">7 days</button>
+    <button data-v="30d">30 days</button><button data-v="90d">90 days</button>
+  </div>
+</nav>
+<main>
+  <p id="banner" class="banner" hidden></p>
+  <section class="tiles" id="tiles" aria-label="Summary"></section>
+
+  <section class="card" id="alerts">
+    <div class="head"><h2>Alerts</h2>
+      <div class="tools">
+        <label>Show <select id="min"><option value="medium">Medium and up</option><option value="low">Everything</option><option value="high">High only</option></select></label>
+        <label>State <select id="state"><option value="open">Open</option><option value="closed">Closed</option></select></label>
+      </div></div>
+    <p class="note">Open alerts from any date. Approve marks it as normal. Mute stops this alert type for this device.</p>
+    <ul id="events"></ul>
+  </section>
+
+  <div class="two">
+    <section class="card"><div class="head"><h2>Sessions from your devices</h2><button class="link" data-table="c1">Table</button></div>
+      <div class="chart" id="c1"></div></section>
+    <section class="card"><div class="head"><h2>Denied sessions</h2><button class="link" data-table="c2">Table</button></div>
+      <div class="chart" id="c2"></div></section>
+  </div>
+
+  <section class="card">
+    <div class="head"><h2>Devices</h2><div class="tools"><input id="find" type="search" placeholder="Name, IP or MAC" aria-label="Filter devices"></div></div>
+    <div class="scroll"><table id="devices"></table></div>
+  </section>
+
+  <section class="card" id="reviewcard">
+    <div class="head"><h2>Baseline review</h2></div>
+    <p class="note">Learned from old logs, so it never raised an alert. These are the ones worth a look: admin ports, paths seen on three days or fewer, and anything reachable from the internet.</p>
+    <div class="scroll"><table id="review"></table></div>
+  </section>
+
+  <section class="card" id="mutecard" hidden><div class="head"><h2>Muted</h2></div><ul id="mutes"></ul></section>
+</main>
+<dialog id="drawer"></dialog>
+<div id="tip" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

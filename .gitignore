@@ -1,0 +1,12 @@
+# Never commit: the database and logs map the whole network
+.env
+data/
+logs/
+*.db
+*.db-*
+*.gz
+*.pcap
+[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]
+__pycache__/
+.pytest_cache/
+.venv/

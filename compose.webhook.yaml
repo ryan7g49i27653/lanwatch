@@ -1,0 +1,10 @@
+# Lets the collector reach n8n. Use with:
+#   docker compose -f compose.yaml -f compose.webhook.yaml up -d
+services:
+  collector:
+    network_mode: !reset null
+    networks: [alerts]
+networks:
+  alerts:
+    external: true
+    name: ${N8N_NETWORK:?set N8N_NETWORK in .env}
