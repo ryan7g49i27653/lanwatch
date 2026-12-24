@@ -58,10 +58,14 @@ It maps your whole network, so keep it off the Cloudflare Tunnel unless Cloudfla
 For nginx in a container, attach `web` to the proxy's Docker network, remove `ports`, and proxy to
 `http://web:8088` over TLS. Basic auth over plain HTTP exposes the password to the LAN.
 
-## n8n
+## Future: sending alerts elsewhere
 
-Set `WEBHOOK_URL`, `WEBHOOK_TOKEN` and `N8N_NETWORK`, then
-`docker compose -f compose.yaml -f compose.webhook.yaml up -d`. Only live alerts are sent, never replayed ones.
+Not part of the current setup. Alerts show on the dashboard only, and the collector has no network access.
+
+The code can already post new alerts as JSON to a webhook, such as an n8n workflow, but no workflow exists yet and
+this is off by default. To try it, set `WEBHOOK_URL`, `WEBHOOK_TOKEN` and `N8N_NETWORK` (the receiver's Docker
+network), then `docker compose -f compose.yaml -f compose.webhook.yaml up -d`. This gives the collector access to
+that network. Only live alerts are sent, never replayed ones, and only high severity unless you change `WEBHOOK_MIN`.
 Hostnames in the payload come from devices on the network. Treat them as untrusted, above all in an AI prompt.
 
 ## Tuning
