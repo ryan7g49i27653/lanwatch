@@ -208,7 +208,14 @@ def security():
     for f in exposed:
         f["port_label"] = SENSITIVE.get(f["port"]) if f["proto"] == 6 else None
         f["port_label"] = f["port_label"] or port_label(f["proto"], f["port"])
-    return jsonify(risky=risky, exposed=exposed, uploads=uploads(t))
+    # Same filter as new_paths in the summary, so the list agrees with the card that links to it.
+    paths = rows("SELECT f.id, f.dst, f.proto, f.port, f.sessions, f.denies, f.first_seen, f.last_seen, f.status, d.id device_id, "
+                 "coalesce(d.label,d.name,d.ip,d.key) device FROM flows f JOIN devices d ON d.id=f.device_id "
+                 "WHERE f.scope='internal' AND f.first_seen>=? ORDER BY f.first_seen DESC, f.id DESC LIMIT 200",
+                 max(t, int(get_meta(db(), "learn_until", 0))))
+    for f in paths:
+        f["port_label"] = port_label(f["proto"], f["port"], "internal")
+    return jsonify(risky=risky, exposed=exposed, paths=paths, uploads=uploads(t))
 
 
 def uploads(t, top=8):

@@ -62,6 +62,7 @@ It updates itself about every 20 seconds while the tab is visible. Besides alert
 - **Risky outbound connections:** SSH, SMB, RDP, database and similar ports from your devices to the internet. This
   includes what was learned from history, which never alerts. Flag one to turn it into an alert.
 - **Reachable from the internet:** every host and port that has accepted a session from outside.
+- **New internal paths:** the first time a device tried another host and port on your network, blocked or not.
 - **Top uploaders:** bytes sent to the internet per device and day. A session counts when it closes.
 
 ## What raises an alert

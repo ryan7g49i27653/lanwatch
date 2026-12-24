@@ -35,7 +35,7 @@
   <div class="two">
     <section class="card"><div class="head"><h2>Sessions from your devices</h2><button class="link" data-table="c1">Table</button></div>
       <div class="chart" id="c1"></div></section>
-    <section class="card"><div class="head"><h2>Denied sessions</h2><button class="link" data-table="c2">Table</button></div>
+    <section class="card" id="deniedcard"><div class="head"><h2>Denied sessions</h2><button class="link" data-table="c2">Table</button></div>
       <div class="chart" id="c2"></div></section>
     <section class="card"><div class="head"><h2>Sent to the internet</h2><button class="link" data-table="c3">Table</button></div>
       <div class="chart" id="c3"></div></section>
@@ -58,7 +58,13 @@
       <div class="scroll"><table id="uploads"></table></div></section>
   </div>
 
-  <section class="card">
+  <section class="card" id="pathcard">
+    <div class="head"><h2>New internal paths</h2></div>
+    <p class="note">The first time a device tried another host and port on your network, in this range and since alerts began. Newest 200, including blocked attempts and paths you approved.</p>
+    <div class="scroll"><table id="paths"></table></div>
+  </section>
+
+  <section class="card" id="devicecard">
     <div class="head"><h2>Devices</h2><div class="tools"><input id="find" type="search" placeholder="Name, IP or MAC" aria-label="Filter devices"></div></div>
     <div class="scroll"><table id="devices"></table></div>
   </section>

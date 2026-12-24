@@ -517,6 +517,18 @@ def test_security_panels(web, world):
 
 
 @pytest.mark.parametrize("span", ["24h", "7d", "90d"])
+def test_new_paths_list_matches_the_card(web, world, span):
+    paths = web.get(f"/api/security?range={span}").json["paths"]
+    assert len(paths) == web.get(f"/api/summary?range={span}").json["new_paths"] < 200
+    learned = int(q(world, "SELECT v FROM meta WHERE k='learn_until'")[0][0])
+    assert all(f["first_seen"] >= learned for f in paths)
+    assert [f["first_seen"] for f in paths] == sorted((f["first_seen"] for f in paths), reverse=True)
+    if span == "90d":                                       # the planted camera-to-NAS session, and a blocked sweep
+        assert [(f["port_label"], f["sessions"], f["denies"]) for f in paths if (f["device"], f["dst"]) == ("cam-front", "10.10.10.25")] == [("TCP/445", 1, 0)]
+        assert sum(f["device"] == "raspberrypi" and f["denies"] == 1 and not f["sessions"] for f in paths) == 40
+
+
+@pytest.mark.parametrize("span", ["24h", "7d", "90d"])
 def test_uploads_count_internet_traffic_only(web, world, span):
     up = web.get(f"/api/security?range={span}").json["uploads"]
     assert up["total"] == sum(d["sent"] for d in up["days"]) >= sum(d["sent"] for d in up["top"])
@@ -541,7 +553,7 @@ def test_panels_with_an_empty_database(tmp_path, web, monkeypatch):
     monkeypatch.setattr(w.C, "DB_PATH", f"{tmp_path}/empty.db")
     c = web.application.test_client()
     assert sign_in(c).status_code == 200
-    assert c.get("/api/security").json == {"risky": [], "exposed": [], "uploads": {"days": [], "total": 0, "top": []}}
+    assert c.get("/api/security").json == {"risky": [], "exposed": [], "paths": [], "uploads": {"days": [], "total": 0, "top": []}}
     assert c.get("/api/series").json["points"] == []
 
 

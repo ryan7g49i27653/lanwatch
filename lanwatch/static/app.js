@@ -54,10 +54,11 @@ function count(node, to, fmt) {
 }
 
 const tiles = {};
-function tile(id, label, value, note, fmt = full) {
+// `to` is the section the card jumps to when clicked.
+function tile(id, label, value, note, to, fmt = full) {
   if (!tiles[id]) {
     const t = tiles[id] = {dd: el('dd'), note: el('p'), spark: el('div', {class: 'spark', 'aria-hidden': 'true'})};
-    $('#tiles').append(el('dl', {class: 'tile'}, el('dt', {}, label), t.dd, t.note, t.spark));
+    $('#tiles').append(el('dl', {class: 'tile'}, el('dt', {}, el('a', {href: to}, label)), t.dd, t.note, t.spark));
   }
   count(tiles[id].dd, value, fmt);
   setText(tiles[id].note, note);
@@ -72,11 +73,11 @@ function spark(values, W, H, draw) {
 
 function drawSummary(s) {
   const o = s.open, urgent = (o.critical || 0) + (o.high || 0);
-  tile('high', 'Open high alerts', urgent, `${full(o.medium || 0)} medium, ${full(o.low || 0)} low`);
-  tile('active', 'Active devices', s.active, 'seen in this range');
-  tile('devices', 'New devices', s.new_devices, 'since alerts began');
-  tile('paths', 'New internal paths', s.new_paths, 'device, host and port');
-  tile('denies', 'Denied sessions', s.denies, `of ${short(s.sessions + s.denies)} total`, short);
+  tile('high', 'Open high alerts', urgent, `${full(o.medium || 0)} medium, ${full(o.low || 0)} low`, '#alerts');
+  tile('active', 'Active devices', s.active, 'seen in this range', '#devicecard');
+  tile('devices', 'New devices', s.new_devices, 'since alerts began', '#devicecard');
+  tile('paths', 'New internal paths', s.new_paths, 'device, host and port', '#pathcard');
+  tile('denies', 'Denied sessions', s.denies, `of ${short(s.sessions + s.denies)} total`, '#deniedcard', short);
   const quiet = Date.now() / 1000 - s.last_log > s.silent_minutes * 60;
   const dead = Date.now() / 1000 - s.heartbeat > 180;
   let status = s.last_log ? `Last log ${ago(s.last_log)}. ${short(s.lines)} lines read from ${plural(s.days, 'day')}.` : 'Waiting for the first log lines.';
@@ -227,6 +228,14 @@ function drawExposed(list) {
     : [el('tr', {}, el('td', {class: 'empty'}, 'Nothing has been reached from the internet.'))]));
 }
 
+function drawPaths(list) {
+  const tag = {known: 'approved', flagged: 'flagged', new: 'new'};
+  $('#paths').replaceChildren(...(list.length ? [headRow(['From', 'To', 'Port'], ['Sessions', 'Blocked'], ['First seen', 'Last seen', 'Status']),
+    ...list.map(f => el('tr', {}, el('td', {}, deviceLink(f.device_id, f.device)), el('td', {}, f.dst), el('td', {}, f.port_label), num(full(f.sessions)), num(full(f.denies)),
+      el('td', {}, when(f.first_seen)), el('td', {}, ago(f.last_seen)), el('td', {}, tag[f.status] || f.status)))]
+    : [el('tr', {}, el('td', {class: 'empty'}, 'None in this range.'))]));
+}
+
 function drawUploads(u, draw) {
   $('#uploads').replaceChildren(...(u.top.length ? [headRow(['Device', 'Trend'], ['Sent', 'Share']),
     ...u.top.map(d => el('tr', {}, el('td', {}, deviceLink(d.id, d.device)), el('td', {class: 'spark'}, spark(d.days, 120, 24, draw)), num(bytes(d.sent)), num(Math.round(d.sent / u.total * 100) + '%')))]
@@ -283,7 +292,7 @@ async function openDevice(id) {
 
 // Redraw a section only when its data changed (or the minute, where it says "5 min ago"), and never under someone's pointer:
 // rows that shift just before a click would approve or mute the wrong thing.
-const drawn = {}, AGES = ['#devices', '#risky', '#exposed'];
+const drawn = {}, AGES = ['#devices', '#risky', '#exposed', '#paths'];
 let lastInput = 0;
 for (const t of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(t, () => { lastInput = Date.now(); }, {passive: true, capture: true});
 function paint(id, data, force, draw) {
@@ -310,6 +319,7 @@ async function load(force = false, draw = false) {
     paint('#events', ev, force, drawEvents);
     paint('#risky', sec.risky, force, drawRisky);
     paint('#exposed', sec.exposed, force, drawExposed);
+    paint('#paths', sec.paths, force, drawPaths);
     paint('#uploads', sec.uploads, force, u => drawUploads(u, draw));
     paint('#devices', dv, force, d => { devs = d; drawDevices(); });
     paint('#review', rv, force, drawReview);
@@ -338,6 +348,8 @@ $('#range').addEventListener('click', e => { if (!e.target.dataset.v) return; ra
   for (const b of $('#range').children) b.setAttribute('aria-pressed', b === e.target); load(true, true); });
 for (const id of ['#min', '#state']) $(id).addEventListener('change', () => load(true));
 $('#find').addEventListener('input', drawDevices);
+// The card counts open alerts, so don't land on the closed ones.
+$('#tiles').addEventListener('click', e => { if (!e.target.closest('a[href="#alerts"]') || $('#state').value === 'open') return; $('#state').value = 'open'; load(true); });
 $('#signout').addEventListener('click', async () => { await api('/api/logout', {}); location.replace('/login'); });
 document.querySelectorAll('[data-table]').forEach(b => b.addEventListener('click', () => { const c = $('#' + b.dataset.table);
   c.dataset.table = c.dataset.table === '1' ? '' : '1'; b.textContent = c.dataset.table ? 'Chart' : 'Table'; drawCharts(); }));
