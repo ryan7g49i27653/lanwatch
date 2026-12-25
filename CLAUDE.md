@@ -25,13 +25,19 @@ Passive network anomaly tracking for a home network. Reads FortiGate syslog file
 - `flows.dst` is an address for internal and inbound paths, but a **country** for external ones. High ports are
   collapsed (`HIGH_PORT_INTERNAL`, `HIGH_PORT_EXTERNAL`).
 - Interim and session-start records count for novelty, not totals. Blocked broadcast and multicast is never counted.
+- So a session's bytes all land in the hour it closes, and a long-lived tunnel can raise a false upload spike.
+- "Inbound" means it arrived on a WAN interface, even from a private or link-local sender such as the ISP's DHCP server.
+- The summary cards and the lists they link to must use the same filter: `new_devices` with `arrival` in
+  `/api/devices`, and `new_paths` with `paths` in `/api/security`.
+- Table cells sort by `key` when they have one (`sortable` in `app.js`). Set it on any cell showing a formatted value.
 - Paths first seen before `learn_until` have status `learned` and never alerted, so panels should not skip them.
 
 ## Rules that must hold
 - **Never use real logs, databases or .env contents** in code, tests, commits, issues or prompts. Test data comes
   from `tests/make_logs.py`. To cover a new log format, add an invented line with the same structure.
 - **The repo is public.** Keep out the live dashboard's address and anything seen on it. When checking the live
-  dashboard, return counts only, and ask before reading names or addresses.
+  dashboard, return counts only, and ask before reading names or addresses. Use a script that returns only counts:
+  screenshots, page reads and browser navigation all bring names back.
 - **Exactly once:** the file offset commits in the same transaction as the rollups it produced. Offsets for `.gz`
   files are uncompressed positions, so a file can rotate mid-read.
 - **Log text is attacker-controlled.** Hostnames and app names go to the page through `textContent`, never

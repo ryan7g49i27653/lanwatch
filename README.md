@@ -57,14 +57,17 @@ database upgrades itself. A change to what gets counted applies from then on; pa
 
 ## What the dashboard shows
 
-It updates itself about every 20 seconds while the tab is visible. Click a table header to
-sort by it, and again to reverse. Besides alerts, devices and traffic over time:
+It updates itself about every 20 seconds while the tab is visible. Click a card at the top to jump to its section, or
+a table header to sort by it (again to reverse). Besides alerts and traffic over time:
 
-- **Devices:** new ones come first, marked "new" until you approve them.
+- **Devices:** new ones come first, marked "new" until you approve their alert, then "new, approved" while they are
+  within the time range.
 - **Risky outbound connections:** SSH, SMB, RDP, database and similar ports from your devices to the internet. This
   includes what was learned from history, which never alerts. Flag one to turn it into an alert.
-- **Reachable from the internet:** every host and port that has accepted a session from outside.
-- **New internal paths:** the first time a device tried another host and port on your network, blocked or not.
+- **Reachable from the internet:** every host and port that has accepted a session from outside. That means anything
+  arriving on a WAN interface, so an ISP's DHCP replies (UDP 68 and 546) can show up here too.
+- **New internal paths:** the first time a device tried another host and port on your network, blocked or not. Lists
+  the newest 200.
 - **Top uploaders:** bytes sent to the internet per device and day. A session counts when it closes.
 
 ## What raises an alert
@@ -93,6 +96,10 @@ for that device.
 
 - Traffic between two devices on the same VLAN never crosses the FortiGate, so it isn't here.
 - Policies must log all sessions, and implicit deny logging must be on, or those sessions are invisible.
+- Turning on logging for more policies makes existing traffic look new, so expect extra alerts for a while.
+- A session's bytes all count in the hour it closes. A tunnel that stays up for days, such as an access point's, can look
+  like an upload spike when it ends.
+- The alert list shows 300 at most, the most severe first.
 - Without `srcmac` in the logs, a device is tracked by IP and can split when its address changes.
 - Blocked broadcast and multicast traffic is ignored: it is constant, and counting it would hide real denials.
 - Outbound ports from 10000 up are grouped together, so MongoDB (27017), for example, isn't listed as risky outbound.
