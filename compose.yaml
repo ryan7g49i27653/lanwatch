@@ -37,3 +37,7 @@ services:
     environment: {WEBHOOK_TOKEN: "", WEB_PORT: "8088"}   # fixed inside; .env sets the host port
     ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8088}:8088"]
     volumes: ["./data:/data"]
+    healthcheck:                  # only that the server answers; the collector's check covers the import
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8088/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
