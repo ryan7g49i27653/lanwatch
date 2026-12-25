@@ -387,6 +387,9 @@ $('#tiles').addEventListener('click', e => { if (!e.target.closest('a[href="#ale
 $('#signout').addEventListener('click', async () => { await api('/api/logout', {}); location.replace('/login'); });
 document.querySelectorAll('[data-table]').forEach(b => b.addEventListener('click', () => { const c = $('#' + b.dataset.table);
   c.dataset.table = c.dataset.table === '1' ? '' : '1'; b.textContent = c.dataset.table ? 'Chart' : 'Table'; drawCharts(); }));
+const showTop = () => { $('#totop').hidden = scrollY < innerHeight / 2; };
+addEventListener('scroll', showTop, {passive: true}); showTop();
+$('#totop').addEventListener('click', () => scrollTo({top: 0}));
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => drawCharts(), 150); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - updated > 5000) load(); });
 setInterval(showAge, 1000);
